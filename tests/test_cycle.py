@@ -357,6 +357,23 @@ class Revision103(unittest.TestCase):
         self.assertNotIn("outside_scope.py", e.git("ls-tree", "-r", "--name-only", "main"))
         self.assertIn("outside", out)
 
+    def test_documenter_may_update_the_findings_file(self):
+        """1.2.1: the documenter role is told to record NEW FINDINGS in the findings file; the final content
+        check must accept that file from the documenter (it used to reject every task that had findings)."""
+        e = Env()
+        e.scenario(decider=[{}], documenter=[{"files": {"docs/BACKLOG.md": "| F1 | DISCOVERED |\n"}}])
+        rc, out = e.run("run", "--max-tasks", "1")
+        self.assertEqual(e.state("P1-T01")["status"], "DONE", out)
+        self.assertIn("docs/BACKLOG.md", e.git("ls-tree", "-r", "--name-only", "main"))
+
+    def test_findings_file_under_a_forbidden_path_is_still_rejected_for_the_documenter(self):
+        e = Env()
+        e.scenario(decider=[{"contract": {"scope": {"forbidden_paths": ["docs/"]}}}],
+                   documenter=[{"files": {"docs/BACKLOG.md": "| F1 | DISCOVERED |\n"}}])
+        rc, out = e.run("run", "--max-tasks", "1")
+        self.assertNotEqual(e.state("P1-T01")["status"], "DONE", out)
+        self.assertNotIn("docs/BACKLOG.md", e.git("ls-tree", "-r", "--name-only", "main"))
+
     def test_R3_documenter_code_inside_scope_is_measured_and_reverified(self):
         e = Env()
         e.scenario(decider=[{}, GATE], documenter=[{"files": {"orders.py": "def parse(q):\n    return 1\n"}}, {}])

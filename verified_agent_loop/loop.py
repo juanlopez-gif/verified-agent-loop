@@ -402,7 +402,11 @@ class Controller:
         sc = c["scope"]
         # Prohibitions apply to every changed file, documentation included; the doc exemption only waives
         # allowed_files and the budget for genuine documentation (never for code).
-        bad = [f for f in all_files if C.match_any(f, sc["forbidden_paths"]) or f == self.cfg["findings_file"]
+        # The findings file belongs to the documenter: nobody else may touch it, and the documenter may only
+        # when it is genuine documentation outside the contract's forbidden_paths.
+        findings = self.cfg["findings_file"]
+        bad = [f for f in all_files if C.match_any(f, sc["forbidden_paths"])
+               or (f == findings and not (doc_exempt and self.is_doc(f)))
                or (f in files and not C.match_any(f, sc["allowed_files"]))]
         b, over = c["complexity_budget"], []
         meas = {"max_files_changed": len(files), "max_net_loc": net, "max_new_dependencies": deps,
@@ -689,7 +693,12 @@ class Controller:
                 return f"phase gate needs the health report {hp}"
         # Final content check: whatever the verifier says, the content that will be integrated must respect
         # the contract scope and budget (documentation is the documenter's own scope). Metrics are recomputed.
-        fin = self.changes(repo, git(repo, "merge-base", "main", doc["doc_commit"])[1], doc["doc_commit"], c, doc_exempt=True)
+        mb = git(repo, "merge-base", "main", doc["doc_commit"])[1]
+        if st.get("verified_commit"):   # the documenter's right to the findings file never covers the implementer
+            _, impl_names = git(repo, "diff", "--name-only", f"{mb}..{st['verified_commit']}")
+            if self.cfg["findings_file"] in impl_names.splitlines():
+                return f"the verified implementation touches the findings file {self.cfg['findings_file']}"
+        fin = self.changes(repo, mb, doc["doc_commit"], c, doc_exempt=True)
         st["changes"] = {k: fin[k] for k in ("files", "net_loc", "measured", "drift")}
         if fin["out_of_scope"] or fin["over_budget"]:
             return (f"the documentation commit brings content outside the contract: out of scope {fin['out_of_scope']}, "

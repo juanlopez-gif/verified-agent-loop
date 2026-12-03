@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.2.1 — documenter may update the findings file
+
+- Fix: the final content check of the documentation step rejected any change to `findings_file`, although
+  the Documenter role is instructed to record new findings there. Every task with a new finding stopped
+  with "documentation commit brings content outside the contract". The findings file is now accepted from
+  the Documenter when it is genuine documentation outside the contract's `forbidden_paths`; it is still
+  rejected in the implementation and in a verified implementation commit.
+- Tests: two regressions in `tests/test_cycle.py`.
+- Known limitation (not changed): an Implementer that finds a defective oracle cannot send the contract
+  back to the Decider within the same task; the task ends ABORTED and must be redesigned under a new id.
+
 ## 1.2.0 — first release as `verified-agent-loop`
 
 Fresh history. Derived from the private prototype `agentcycle` 1.1.0 (not included).
