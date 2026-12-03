@@ -1,0 +1,7 @@
+#!/bin/sh
+# Stand-in for GitHub CLI (tests only).
+case "$1 $2" in
+  "auth status") echo "Logged in (fake)"; exit 0;;
+  "repo view") echo "${FAKE_GH_VIS:-PRIVATE}"; exit 0;;
+esac
+exit 1

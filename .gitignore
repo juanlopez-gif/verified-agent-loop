@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+
+# Demo and runtime state produced by the examples and the tests (never commit)
+.demo/
+.state/
+examples/**/.project.run.json
+
+# Local configuration and secrets (never commit)
+*.local.json
+.env
+.env.*
+*.pem
+*.key
+id_rsa*
+id_ed25519*
+backup.json
+.claude/settings.local.json

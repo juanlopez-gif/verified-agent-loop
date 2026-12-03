@@ -1,0 +1,65 @@
+{
+  "contract_schema_version": 1,
+  "task_id": "P1-T01",
+  "title": "Reject negative quantities in the order parser",
+  "phase": "P1",
+  "stage": "",
+  "task_type": "BUGFIX",
+  "risk_level": "MEDIUM",
+  "complexity": "routine",
+  "reversible": true,
+  "revision": 1,
+  "revision_reason": "",
+  "depends_on": [],
+  "blocks": [],
+  "readiness": {
+    "problem_reproduced": {"status": "MET", "evidence": "python3 -m unittest tests.test_orders.test_negative fails today"},
+    "evidence_available": {"status": "MET", "evidence": "orders.py:42 accepts qty < 0"},
+    "scope_bounded": {"status": "MET", "evidence": "two files listed in scope.allowed_files"},
+    "acceptance_measurable": {"status": "MET", "evidence": "every criterion has a command"},
+    "mandatory_tests_defined": {"status": "MET", "evidence": "mandatory_tests lists the commands"},
+    "dependencies_satisfied": {"status": "MET", "evidence": "depends_on is empty"},
+    "oracle_defined": {"status": "MET", "evidence": "specification: quantities are positive integers"}
+  },
+  "problem": {
+    "description": "Negative quantities are accepted and produce negative totals.",
+    "evidence": ["orders.py:42", "python3 -m unittest tests.test_orders.test_negative"],
+    "current_behavior": "parse('qty=-3') returns -3",
+    "desired_behavior": "parse('qty=-3') raises ValueError"
+  },
+  "scope": {
+    "allowed_files": ["orders.py", "tests/test_orders.py"],
+    "read_only_files": ["README.md"],
+    "forbidden_paths": [".github/**"]
+  },
+  "affected_invariants": [],
+  "invariants_justification": "",
+  "required_changes": ["validate qty > 0 in parse()", "add a regression test"],
+  "non_goals": ["no change to the output format"],
+  "acceptance_criteria": [
+    {"id": "AC1", "statement": "negative quantities are rejected", "check": "python3 -m unittest tests.test_orders"},
+    {"id": "AC2", "statement": "existing behaviour preserved", "check": "python3 -m unittest -q"}
+  ],
+  "mandatory_tests": ["python3 -m unittest -q"],
+  "adversarial_cases": ["qty=0", "qty=-0", "qty=  -1"],
+  "regression_requirements": ["all existing tests pass"],
+  "bugfix": {
+    "reproduction": "python3 -m unittest tests.test_orders.test_negative (fails before the fix)",
+    "regression_test": "tests/test_orders.py::test_negative"
+  },
+  "complexity_budget": {
+    "max_files_changed": 2,
+    "max_new_dependencies": 0,
+    "max_new_cli_flags": 0,
+    "max_new_config_fields": 0,
+    "max_net_loc": 60
+  },
+  "resource_limits": {"wall_clock_s": 1800, "solver_seconds": 0, "max_cycles": 3},
+  "stop_conditions": ["stop if the fix requires changing the public API"],
+  "deliverables": ["implementation_report", "verification_report", "commit"],
+  "recovery": {
+    "on_interruption": "branch task/P1-T01-*: re-run from the branch head; nothing irreversible",
+    "rollback": "revert the merge commit through a ROLLBACK task"
+  },
+  "mechanical_checks": []
+}

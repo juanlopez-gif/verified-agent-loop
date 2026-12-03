@@ -1,0 +1,87 @@
+{
+ "decider": [
+  {
+   "task_id": "PLAN-T01",
+   "contract": {
+    "task_type": "DOCUMENTATION",
+    "scope": {
+     "allowed_files": [
+      "PLAN.json"
+     ]
+    },
+    "title": "Turn the brief into requirements, assumptions and phases"
+   }
+  },
+  {
+   "task_id": "F1-T01",
+   "contract": {
+    "task_type": "FEATURE",
+    "title": "calc.py with tests",
+    "scope": {
+     "allowed_files": [
+      "calc.py",
+      "tests/test_calc.py"
+     ]
+    },
+    "affected_invariants": [
+     "INV-001",
+     "INV-002"
+    ]
+   }
+  },
+  {
+   "gate": true,
+   "contract": {
+    "task_type": "OPERATIONS",
+    "scope": {
+     "allowed_files": [
+      "docs/gate.md"
+     ]
+    },
+    "covers_requirements": [
+     "R1",
+     "R2",
+     "R3"
+    ],
+    "mechanical_checks": [
+     {
+      "cmd": "python3 calc.py 2 3 | grep -qx 5",
+      "expect_exit": 0
+     },
+     {
+      "cmd": "python3 calc.py a 1",
+      "expect_exit": 2
+     },
+     {
+      "cmd": "python3 -m unittest -q",
+      "expect_exit": 0
+     }
+    ]
+   }
+  }
+ ],
+ "implementer": [
+  {
+   "files": {
+    "PLAN.json": "{\"plan_schema_version\": 1, \"requirements\": [{\"id\": \"R1\", \"statement\": \"calc.py adds two integer arguments and prints the sum\", \"source_quote\": \"adds two integers given as arguments and prints the sum\", \"acceptance\": \"python3 calc.py 2 3 prints 5\"}, {\"id\": \"R2\", \"statement\": \"non-integer input exits with code 2\", \"source_quote\": \"reject non-integer input with exit code 2\", \"acceptance\": \"python3 calc.py a 1; test $? -eq 2\"}, {\"id\": \"R3\", \"statement\": \"automated tests run with unittest\", \"source_quote\": \"automated tests runnable with `python3 -m unittest`\", \"acceptance\": \"python3 -m unittest -q\"}], \"assumptions\": [\"arguments are passed positionally\", \"no external dependencies\"], \"phases\": [{\"id\": \"F1\", \"goal\": \"working calculator with tests\", \"gate_task\": \"F1-GATE\", \"gate_criteria\": \"all acceptance commands pass on main\", \"covers\": [\"R1\", \"R2\", \"R3\"]}]}"
+   }
+  },
+  {
+   "files": {
+    "calc.py": "import sys\n\n\ndef main(argv):\n    try:\n        a, b = (int(x) for x in argv)\n    except ValueError:\n        return 2\n    print(a + b)\n    return 0\n\n\nif __name__ == '__main__':\n    sys.exit(main(sys.argv[1:]))\n",
+    "tests/test_calc.py": "import unittest\nfrom calc import main\n\n\nclass T(unittest.TestCase):\n    def test_sum(self):\n        self.assertEqual(main(['2', '3']), 0)\n\n    def test_reject(self):\n        self.assertEqual(main(['a', '1']), 2)\n"
+   }
+  },
+  {
+   "files": {
+    "docs/gate.md": "F1 gate: acceptance commands executed by the controller\n"
+   }
+  }
+ ],
+ "verifier": [
+  {}
+ ],
+ "documenter": [
+  {}
+ ]
+}

@@ -1,0 +1,960 @@
+#!/usr/bin/env python3
+"""verified-agent-loop — deterministic controller for a four-role development cycle.
+
+    DECIDER -> IMPLEMENTER -> VERIFIER -> DOCUMENTER -> DECIDER
+
+The controller is not an agent. It launches one fresh, independent Claude Code session
+per role (`claude -p`), validates every artefact locally, and applies mechanical gates:
+Definition of Ready, dependencies, scope and complexity budget, commit/branch identity,
+documentation-only diffs, integration in a temporary worktree, a fail-closed push gate
+and SHA reconciliation. It never trusts a role's claims when it can check them.
+
+    python3 loop.py --config project.json preflight [--probe-models]
+    python3 loop.py --config project.json run [--max-tasks N]
+    python3 loop.py --config project.json status
+
+Nothing starts automatically. Size limit: 1000 lines (see docs/architecture.md, "Frozen").
+Linux only (/proc). Standard library only.
+"""
+from __future__ import annotations
+
+import argparse
+import csv
+import datetime as dt
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import contract as C  # noqa: E402
+from project import (Lock, NeedUser, Project, Stop, auth_check, foreign_processes, git, load_config,  # noqa: E402
+                     now, preflight_checks, read_json, run, session_context, sha256_bytes, write_json)
+
+CORE_VERSION = (HERE / "VERSION").read_text().strip() if (HERE / "VERSION").exists() else "dev"
+ROLES = ("decider", "implementer", "verifier", "documenter")
+LIMIT_MARKERS = ("usage limit", "limit reached", "rate_limit", "rate limit", "overloaded", "weekly limit")
+METRIC_FIELDS = ("timestamp", "project", "phase", "task_id", "task_type", "risk_level", "complexity", "result",
+                 "cycles", "not_ready_count", "env_retries", "interrupted", "failure_types", "files_changed",
+                 "net_loc", "new_findings", "duration_seconds", "model_decider", "model_implementer",
+                 "model_verifier", "model_documenter", "input_tokens", "output_tokens", "cli_estimated_cost_usd")
+EXIT_OK, EXIT_BLOCKED, EXIT_PENDING, EXIT_USAGE = 0, 1, 3, 2
+
+
+# ============================================================================ controller
+class Controller:
+    def __init__(self, cfg: dict, args):
+        self.cfg, self.args, self.pj = cfg, args, Project(cfg)
+        self.run_id = f"{os.getpid()}-{int(time.time())}"
+        self.runs = self.pj.state / "runs" / dt.datetime.now().strftime("%Y%m%d_%H%M%S")
+        self.seq = 0
+        self.limit_waited = 0
+
+    # ---------------------------------------------------------------- log / mailbox
+    def log(self, msg: str) -> None:
+        line = f"- {now()} — {msg}"
+        print(line, flush=True)
+        self.pj.state.mkdir(parents=True, exist_ok=True)
+        with (self.pj.state / "PROGRESS.md").open("a", encoding="utf-8") as fh:
+            fh.write(line + "\n")
+
+    def status(self, msg: str) -> None:
+        (self.pj.state / "LAST_STATUS.txt").write_text(f"{now()}\n{msg}\n", encoding="utf-8")
+        self.log(f"STATUS: {msg}")
+
+    def notify(self, msg: str) -> None:
+        cmd = self.cfg.get("notify_cmd")
+        if cmd:
+            run(cmd, env={**os.environ, "VAL_MSG": msg}, timeout=30)
+
+    def checkpoint(self) -> None:
+        """Defined pause/stop point: before and after every session and before integration."""
+        if (self.pj.ctl / "STOP").exists():
+            (self.pj.ctl / "STOP").unlink()
+            raise Stop("STOP requested")
+        said = False
+        while (self.pj.ctl / "PAUSE").exists():
+            if not said:
+                self.log("PAUSE: waiting until control/PAUSE is removed")
+                said = True
+            time.sleep(30)
+            if (self.pj.ctl / "STOP").exists():
+                (self.pj.ctl / "STOP").unlink()
+                raise Stop("STOP requested during pause")
+
+    def ask(self, question: str) -> str:
+        q, a = self.pj.ctl / "QUESTION.md", self.pj.ctl / "ANSWER.md"
+        self.pj.ctl.mkdir(parents=True, exist_ok=True)
+        a.unlink(missing_ok=True)
+        q.write_text(f"# Question from the controller ({now()})\n\n{question}\n\nWrite your answer in {a}.\n"
+                     "It is appended to INSTRUCTIONS.md (read by the decider). Answer exactly STOP to stop.\n",
+                     encoding="utf-8")
+        self.status(f"WAITING FOR YOUR ANSWER: {question}")
+        self.notify(f"{self.cfg['project_name']} needs a decision: {question[:300]}")
+        waited = 0
+        while waited < self.cfg["max_answer_wait_s"]:
+            if (self.pj.ctl / "STOP").exists():
+                (self.pj.ctl / "STOP").unlink()
+                raise Stop("STOP requested while waiting for an answer")
+            if a.exists() and a.read_text(encoding="utf-8").strip():
+                ans = a.read_text(encoding="utf-8").strip()
+                with (self.pj.ctl / "INSTRUCTIONS.md").open("a", encoding="utf-8") as fh:
+                    fh.write(f"\n## {now()}\n**Question:** {question}\n\n**User answer:** {ans}\n")
+                hist = self.pj.ctl / "history"
+                hist.mkdir(exist_ok=True)
+                stamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
+                q.rename(hist / f"{stamp}_question.md")
+                a.rename(hist / f"{stamp}_answer.md")
+                self.log(f"ANSWER: {ans[:200]}")
+                if ans.upper() == "STOP":
+                    raise Stop("user answered STOP")
+                return ans
+            step = max(1, min(20, self.cfg["max_answer_wait_s"] - waited))
+            time.sleep(step)
+            waited += step
+        raise NeedUser(question)
+
+    # ---------------------------------------------------------------- sessions
+    def model_for(self, role: str, c: dict | None, redesign: bool = False) -> str:
+        pv = self.cfg["provider"]
+        if role == "decider":
+            return pv["redesign_model"] if redesign else pv["decider_model"]
+        cx = c.get("complexity", "routine") if c else "routine"
+        if c and c.get("risk_level") == "CRITICAL":
+            cx = "critical"
+        return pv["models"][role].get(cx, pv["models"][role]["routine"])
+
+    def prompt(self, role: str, header: dict, files: list[str], extra: str = "") -> str:
+        text = (HERE / "roles" / f"{role}.md").read_text(encoding="utf-8")
+        notes = self.cfg.get("role_notes_file")
+        if notes and Path(notes).is_file():
+            text += "\n\n## Project notes\n" + Path(notes).read_text(encoding="utf-8")
+        head = "\n".join(f"{k}: {v}" for k, v in header.items())
+        flist = "\n".join(f"- {f}" for f in files)
+        return (f"You were launched by the verified-agent-loop controller as an independent session.\n"
+                f"VAL-ROLE: {role}\n{head}\n\nRead ONLY these files (and what they explicitly cite):\n"
+                f"- Rules: {self.pj.rules_file()}\n{flist}\n\n{text}\n\n{extra}\n"
+                "Do not start subagents. Do not merge into main and do not push: the controller does that.\n"
+                "Your LAST message must be only the JSON required by the output schema.\n")
+
+    def session(self, role: str, model: str, prompt: str) -> dict:
+        """One fresh session. Returns the validated report or {'_error': ...}. Usage-limit waits do not
+        count as failures; a missing model falls back once (provider.fallback)."""
+        self.checkpoint()
+        pv = self.cfg["provider"]
+        self.seq += 1
+        self.runs.mkdir(parents=True, exist_ok=True)
+        tag = f"{self.seq:03d}_{role}"
+        (self.runs / f"{tag}.prompt.md").write_text(prompt, encoding="utf-8")
+        cmd = [pv["executable"], "--print", "--model", model, "--output-format", "json",
+               "--json-schema", json.dumps(C.REPORT_SCHEMAS[role]), "--permission-mode", "bypassPermissions",
+               "--no-session-persistence"]
+        if pv["max_usd_per_session"].get(role):
+            cmd += ["--max-budget-usd", str(pv["max_usd_per_session"][role])]
+        cwd, env = session_context(self.cfg)   # same cwd/env as preflight's auth check and probes
+        env.update(VAL_RUN_ID=self.run_id, VAL_PROJECT=self.cfg["project_name"])
+        ok, det = auth_check(self.cfg, cwd, env)   # effective auth, exactly as this session sees it; no model call
+        if not ok:
+            self.ask(f"Claude Code is not on the subscription login: {det}. Fix it and answer 'continue'.")
+            ok, det = auth_check(self.cfg, cwd, env)
+            if not ok:
+                raise Stop(f"authentication: {det}")
+        self.log(f"session {tag} [{model}]")
+        t0 = time.time()
+        log_path = self.runs / f"{tag}.log"
+        out_path = self.runs / f"{tag}.stdout.json"
+        with log_path.open("w", encoding="utf-8") as err, out_path.open("w", encoding="utf-8") as so:
+            proc = subprocess.Popen(cmd + [prompt], stdout=so, stderr=err, text=True, cwd=str(cwd), env=env)
+            self._wait(proc, pv["session_timeout_s"])
+        out = out_path.read_text(encoding="utf-8", errors="ignore")
+        res = self._parse(out, log_path)
+        res["_seconds"] = round(time.time() - t0, 1)
+        if res.get("_limit") and self.limit_waited < pv["max_limit_wait_s"]:
+            self.limit_waited += pv["limit_wait_s"]
+            self.log(f"{role}: subscription usage limit; waiting {pv['limit_wait_s'] // 60} min (no extra credit)")
+            time.sleep(pv["limit_wait_s"])
+            return self.session(role, model, prompt)
+        if "_error" in res and model in pv["fallback"] and "model" in res["_error"].lower():
+            self.log(f"{role}: model {model} unavailable; fallback {pv['fallback'][model]}")
+            return self.session(role, pv["fallback"][model], prompt)
+        if "_error" not in res:
+            self.limit_waited = 0
+            errs = C.validate_report(role, {k: v for k, v in res.items() if not k.startswith("_")})
+            if errs:
+                res = {"_error": "invalid report: " + "; ".join(errs[:5]), **{k: v for k, v in res.items()
+                                                                               if k.startswith("_")}}
+        res["_model"] = model
+        write_json(self.runs / f"{tag}.result.json", res)
+        return res
+
+    def _wait(self, proc, timeout: int) -> None:
+        """Poll the session; KILL_SESSION terminates it (SIGINT, then SIGTERM)."""
+        t0, kill = time.time(), self.pj.ctl / "KILL_SESSION"
+        while proc.poll() is None:
+            if kill.exists() or time.time() - t0 > timeout:
+                why = "KILL_SESSION" if kill.exists() else "timeout"
+                kill.unlink(missing_ok=True)
+                proc.send_signal(signal.SIGINT)
+                try:
+                    proc.wait(30)
+                except subprocess.TimeoutExpired:
+                    proc.terminate()
+                    proc.wait(30)
+                raise Stop(f"session terminated ({why})")
+            time.sleep(0.5)
+
+    def _parse(self, raw: str, log_path: Path) -> dict:
+        try:
+            data = json.loads(raw)
+        except json.JSONDecodeError:
+            tail = log_path.read_text(errors="ignore")[-2000:].lower() + raw[-2000:].lower()
+            return {"_error": f"no JSON from CLI ({raw[:200]!r})", "_limit": any(m in tail for m in LIMIT_MARKERS)}
+        if isinstance(data, list):
+            data = next((m for m in reversed(data) if isinstance(m, dict) and m.get("type") == "result"), {})
+        usage = data.get("usage") or {}
+        meta = {"_in": usage.get("input_tokens"), "_out": usage.get("output_tokens"),
+                "_cost": data.get("total_cost_usd")}
+        so = data.get("structured_output")
+        if data.get("is_error") or so is None:
+            msg = f"{data.get('subtype')}: {str(data.get('result'))[:300]}"
+            return {"_error": msg, "_limit": any(m in msg.lower() for m in LIMIT_MARKERS), **meta}
+        return {**so, **meta} if isinstance(so, dict) else {"_error": "structured_output is not an object", **meta}
+
+    def role_session(self, st: dict, role: str, model: str, prompt: str) -> dict:
+        st["in_session"] = role
+        self.save(st)
+        res = self.session(role, model, prompt)
+        st["in_session"] = None
+        self._account(st, role, res)
+        self.save(st)
+        return res
+
+    # ---------------------------------------------------------------- task state
+    def tstate(self, tid: str) -> dict:
+        return self.pj.task_state(tid)
+
+    def save(self, st: dict) -> None:
+        st["updated"] = now()
+        write_json(self.pj.tasks / st["task_id"] / "state.json", st)
+
+    def fail_report(self, st: dict, name: str, text: str) -> str:
+        p = self.pj.tasks / st["task_id"] / name
+        p.write_text(text, encoding="utf-8")
+        return str(p)
+
+    # ---------------------------------------------------------------- decide
+    def decide(self, phase: dict, last: bool) -> dict | None:
+        """Decider proposes a contract; the controller validates it and applies the Definition of Ready.
+        NOT_READY goes back to the decider without consuming an implementation attempt."""
+        reasons, redesign = [], self._recently_aborted()
+        for _ in range(3):
+            c = self._propose(phase, last, reasons, redesign)
+            if c is None:
+                continue
+            tid = c["task_id"]
+            prev = self.tstate(tid)
+            fresh = {"task_id": tid, "status": "NEW", "impl_attempts": 0, "env_retries": 0, "not_ready_count": 0,
+                     "interrupted": 0, "failures": [], "history": prev.get("history", []), "started": time.time(),
+                     "tokens_in": 0, "tokens_out": 0, "cost": 0.0, "models": {}}
+            reasons = self._ready(c, phase, last)
+            if reasons:
+                if prev.get("status") not in ("ABORTED", "DONE"):   # never overwrite a terminal state
+                    st = prev or fresh
+                    st["not_ready_count"] += 1
+                    st["status"] = "NOT_READY"
+                    st["history"].append({"at": now(), "event": "NOT_READY", "reasons": reasons})
+                    self.save(st)
+                self.log(f"{tid}: NOT_READY — {'; '.join(reasons)[:400]}")
+                continue
+            if prev.get("status") == "ABORTED":   # phase gate re-opened under a new revision
+                fresh["history"].append({"at": now(), "event": "REOPENED", "previous_revision": prev.get("revision")})
+                st = fresh
+            else:
+                st = prev or fresh
+            raw = Path(c["_path"]).read_bytes()
+            st.update(status="READY", contract_sha256=sha256_bytes(raw), revision=c["revision"], phase=phase["id"],
+                      task_type=c["task_type"], risk_level=c["risk_level"], complexity=c["complexity"])
+            (self.pj.tasks / tid).mkdir(parents=True, exist_ok=True)
+            (self.pj.tasks / tid / f"contract.v{c['revision']}.json").write_bytes(raw)   # versioned, immutable
+            st["contract_file"] = str(self.pj.tasks / tid / f"contract.v{c['revision']}.json")
+            self.save(st)
+            return st
+        self.ask(f"The decider produced no READY contract in 3 attempts for phase {phase['id']}. "
+                 f"Last reasons: {'; '.join(reasons)[:800]}")
+        return None   # the answer is in INSTRUCTIONS.md; the next iteration asks the decider again
+
+    def _propose(self, phase: dict, last: bool, reasons: list, redesign: bool) -> dict | None:
+        ctl = self.pj.ctl
+        files = [f"Phase plan ({phase['id']}): {self._phase_doc(phase)}",
+                 f"Invariants: {self.pj.doc_root() / self.cfg['invariants_file']}",
+                 f"Contract template: {HERE / 'templates' / 'contract.example.json'}",
+                 f"User instructions: {ctl / 'INSTRUCTIONS.md' if (ctl / 'INSTRUCTIONS.md').exists() else '(none)'}"]
+        if self.cfg.get("brief_file"):
+            files.append(f"Product brief: {self.cfg['brief_file']}")
+        repo = self.pj.repo()
+        if repo and (repo / self.cfg["state_doc"]).is_file():
+            files.append(f"Project state: {repo / self.cfg['state_doc']}")
+        table = "\n".join(f"  {d.name}: {self.tstate(d.name).get('status')} attempts={self.tstate(d.name).get('impl_attempts', 0)}"
+                          for d in sorted(self.pj.tasks.iterdir())) if self.pj.tasks.exists() else "  (none)"
+        header = {"PHASE": phase["id"], "PHASE-GATE-TASK": phase["gate_task"], "LAST-PHASE": last,
+                  "CONTRACT-DIR": self.pj.tasks / "<task_id>", "REPO": repo or "(none yet)"}
+        extra = f"TASK STATUS (controller):\n{table}\n"
+        if reasons:
+            extra += "Your previous contract was NOT_READY. Fix exactly these points:\n- " + "\n- ".join(reasons) + "\n"
+        if redesign:
+            extra += "A task was ABORTED after 3 failed cycles: redesign or split it under a new task_id.\n"
+        d = self.session("decider", self.model_for("decider", None, redesign), self.prompt("decider", header, files, extra))
+        if "_error" in d:
+            reasons[:] = [f"decider session failed: {d['_error']}"]
+            return None
+        self.log(f"DECIDER -> {d['action']} {d['task_id']}: {d['reason'][:200]}")
+        if d["action"] == "WAIT":
+            time.sleep(600)
+            return None
+        if d["action"] == "BLOCKED":
+            self.ask(d["reason"])
+            return None
+        c = read_json(Path(d["contract_path"]))
+        if not isinstance(c, dict):
+            reasons[:] = [f"contract file {d['contract_path']} missing or not JSON"]
+            return None
+        c["_path"] = d["contract_path"]
+        return c
+
+    def _ready(self, c: dict, phase: dict, last: bool) -> list[str]:
+        cfg = self.cfg
+        r = C.validate_contract({k: v for k, v in c.items() if k != "_path"}, known_invariants=self.pj.invariants(),
+                                code_globs=cfg["code_globs"], doc_globs=cfg["doc_globs"])
+        if r:
+            return r
+        done = self.pj.done()
+        if c["task_id"] in done:
+            return [f"{c['task_id']} is already DONE"]
+        prev = self.tstate(c["task_id"])
+        if prev.get("status") == "ABORTED" and not (c["task_id"] == phase["gate_task"] and c["revision"] > prev.get("revision", 0)):
+            return [f"{c['task_id']} was ABORTED: redesign it under a new task_id"
+                    + (" (a phase gate is re-opened with a higher revision after fixing the cause)"
+                       if c["task_id"] == phase["gate_task"] else "")]
+        if c["phase"] != phase["id"]:
+            return [f"contract phase {c['phase']} is not the active phase {phase['id']}"]
+        if prev.get("status") != "ABORTED" and prev.get("contract_sha256") and prev.get("revision") and c["revision"] <= prev["revision"] \
+                and sha256_bytes(Path(c["_path"]).read_bytes()) != prev["contract_sha256"]:
+            return [f"contract changed without a new revision (current revision {prev['revision']})"]
+        overrides = set(re.findall(r"OVERRIDE-DEPENDENCY: (\S+)", (self.pj.ctl / "INSTRUCTIONS.md").read_text()
+                                   if (self.pj.ctl / "INSTRUCTIONS.md").exists() else ""))
+        r = C.readiness_gate(c, done_tasks=done, dependency_overrides=overrides)
+        if c["task_id"] == phase["gate_task"]:
+            r += C.gate_coverage(c, self.pj.plan(), phase["id"], last)
+        if c["risk_level"] in ("HIGH", "CRITICAL") and c["scope"]["allowed_files"] and not cfg.get("full_test_command"):
+            r.append("HIGH/CRITICAL task that changes files but the project has no full_test_command (fail closed)")
+        if self.pj.repo() is None and c["task_type"] != "OPERATIONS":
+            r.append("no repository exists yet: only OPERATIONS tasks can run")
+        return r
+
+    def _phase_doc(self, phase: dict) -> str:
+        if phase.get("plan_file"):
+            return str(self.pj.doc_root() / phase["plan_file"])
+        if phase["id"] == "PLAN":
+            return f"(write the plan JSON to {self.cfg['plan'].get('plan_file')} from the brief)"
+        return f"{self.pj.repo() / self.cfg['plan']['plan_file']} (phase {phase['id']})"
+
+    def _recently_aborted(self) -> bool:
+        if not self.pj.tasks.exists():
+            return False
+        recent = sorted((self.tstate(d.name).get("updated", ""), self.tstate(d.name).get("status"))
+                        for d in self.pj.tasks.iterdir())
+        return bool(recent) and recent[-1][1] == "ABORTED"
+
+    # ---------------------------------------------------------------- mechanical checks
+    def is_doc(self, path: str) -> bool:
+        """Documentation = matches doc_globs and NOT code_globs (code classification takes priority)."""
+        return C.match_any(path, self.cfg["doc_globs"]) and not C.match_any(path, self.cfg["code_globs"])
+
+    def changes(self, repo, base: str, head: str, c: dict, doc_exempt: bool = False) -> dict:
+        """Files, net LOC and budget measurements of base..head; drift NONE or UNAUTHORIZED. With doc_exempt
+        (content left by the documenter) documentation files are authorised by the role and not counted."""
+        _, names = git(repo, "diff", "--name-only", f"{base}..{head}")
+        all_files = [f for f in names.splitlines() if f]
+        files = [f for f in all_files if not (doc_exempt and self.is_doc(f))]
+        _, num = git(repo, "diff", "--numstat", f"{base}..{head}")
+        net = sum(int(a) - int(d) for a, d, path in (ln.split("\t", 2) for ln in num.splitlines())
+                  if a != "-" and path in files)
+        _, patch = git(repo, "diff", "-U0", f"{base}..{head}")
+        added, cur = {}, None
+        for ln in patch.splitlines():
+            if ln.startswith("+++ b/"):
+                cur = ln[6:]
+            elif ln.startswith("+") and not ln.startswith("+++") and cur in files:
+                added.setdefault(cur, []).append(ln[1:])
+        deps = sum(1 for f in self.cfg["dependency_files"] for ln in added.get(f, [])
+                   if ln.strip() and not ln.strip().startswith("#"))
+        rx = self.cfg.get("cli_flag_regex")
+        flags = sum(1 for f, ls in added.items() for ln in ls if rx and re.search(rx, ln))
+        crx = self.cfg.get("config_field_regex")
+        cfields = sum(1 for f, ls in added.items() for ln in ls if crx and re.search(crx, ln)) if crx else None
+        sc = c["scope"]
+        # Prohibitions apply to every changed file, documentation included; the doc exemption only waives
+        # allowed_files and the budget for genuine documentation (never for code).
+        bad = [f for f in all_files if C.match_any(f, sc["forbidden_paths"]) or f == self.cfg["findings_file"]
+               or (f in files and not C.match_any(f, sc["allowed_files"]))]
+        b, over = c["complexity_budget"], []
+        meas = {"max_files_changed": len(files), "max_net_loc": net, "max_new_dependencies": deps,
+                "max_new_cli_flags": flags if rx else None, "max_new_config_fields": cfields}
+        for k, val in meas.items():
+            if val is not None and val > b[k]:
+                over.append(f"{k}: {val} > {b[k]}")
+        return {"files": all_files, "net_loc": net, "measured": meas, "drift": "UNAUTHORIZED" if bad else "NONE",
+                "out_of_scope": bad, "over_budget": over}
+
+    def check_impl(self, st: dict, im: dict, c: dict) -> str | None:
+        repo = Path(im["repo_path"]) if im["repo_path"] else None
+        if im["contract_sha256"] != st["contract_sha256"]:
+            return "implementer reported a different contract hash"
+        if not Path(im["report_path"]).is_file():
+            return f"implementation report {im['report_path']} does not exist"
+        if not im["commit"]:
+            return "declares a branch but no commit" if im["branch"] else None
+        if not repo or repo.resolve() != (self.pj.repo() or Path("/nonexistent")).resolve():
+            return f"repo {im['repo_path']!r} is not the project repository"
+        if git(repo, "cat-file", "-e", f"{im['commit']}^{{commit}}")[0]:
+            return f"commit {im['commit']} does not exist"
+        if not im["branch"].startswith(f"task/{st['task_id']}-"):
+            return f"branch {im['branch']!r} must start with task/{st['task_id']}-"
+        if git(repo, "rev-parse", f"refs/heads/{im['branch']}")[1] != im["commit"]:
+            return f"branch {im['branch']} head is not the declared commit (state presented != commit)"
+        if git(repo, "status", "--porcelain")[1]:
+            return "working tree is not clean"
+        return None
+
+    def preconditions(self, st: dict, c: dict) -> str | None:
+        """Contract `preconditions` plus the profile's `required_preconditions` for this task id (which the
+        decider cannot omit), run by the controller before every implementer launch."""
+        req = [pc for pc in self.cfg["required_preconditions"] if re.search(pc["task_regex"], st["task_id"])]
+        for pc in (c.get("preconditions") or []) + req:
+            rc, out = run(pc["cmd"], cwd=Path.home(), timeout=900)
+            with (self.pj.tasks / st["task_id"] / "preconditions.log").open("a") as fh:
+                fh.write(f"{now()} $ {pc['cmd']} -> {rc}\n{out[-2000:]}\n")
+            if rc != pc.get("expect_exit", 0):
+                return f"{pc.get('why', 'precondition')}: `{pc['cmd']}` exited {rc}"
+        return None
+
+    def run_checks(self, st: dict, c: dict, commit: str, what: str) -> str | None:
+        """Controller-run checks in a temporary worktree of `commit` (fail closed). `what` in
+        {'full', 'mechanical'}. Returns an error or None."""
+        repo = self.pj.repo()
+        cmds = []
+        if what == "full":
+            cmds = [{"cmd": self.cfg["full_test_command"], "expect_exit": 0}]
+        else:
+            cmds = c.get("mechanical_checks") or []
+        if not cmds:
+            return None
+        tmp = Path(tempfile.mkdtemp(prefix="val-"))
+        try:
+            if repo:
+                rc, out = git(repo, "worktree", "add", "--detach", str(tmp / "wt"), commit)
+                if rc:
+                    return f"cannot create temporary worktree: {out[:200]}"
+            cwd = tmp / "wt" if repo else Path.home()
+            for m in cmds:
+                rc, out = run(m["cmd"], cwd=cwd, timeout=c["resource_limits"].get("wall_clock_s", 3600))
+                with (self.pj.tasks / st["task_id"] / f"check_{what}.log").open("a") as fh:
+                    fh.write(f"$ {m['cmd']}\n{out}\n")
+                if rc != m.get("expect_exit", 0):
+                    return f"{what} check failed ({rc}): {m['cmd']}"
+            return None
+        finally:
+            if repo:
+                git(repo, "worktree", "remove", "--force", str(tmp / "wt"))
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    # ---------------------------------------------------------------- one task
+    def header(self, st: dict, c: dict) -> dict:
+        return {"TASK": st["task_id"], "TASK-TYPE": c["task_type"], "RISK": c["risk_level"],
+                "CONTRACT": st["contract_file"], "CONTRACT-SHA256": st["contract_sha256"],
+                "REPO": self.pj.repo() or "(none)", "OPS-JOURNAL": self.pj.tasks / st["task_id"] / "ops.jsonl"}
+
+    def run_task(self, st: dict, phase: dict) -> str:
+        """Task lifecycle: READY -> IMPLEMENTING -> VERIFYING -> VERIFIED -> DOCUMENTING -> INTEGRATING ->
+        PUBLISHING -> DONE (or ABORTED). State is persisted after every step; a restart resumes the stage
+        and never resets counters. An in-flight session at restart is recorded as an interruption."""
+        c = read_json(Path(st["contract_file"]))
+        tid, tdir, header = st["task_id"], self.pj.tasks / st["task_id"], self.header(st, c)
+        if st.get("in_session"):
+            st["interrupted"] += 1
+            st["history"].append({"at": now(), "event": "INTERRUPTED", "role": st["in_session"]})
+            st["in_session"] = None
+            self.save(st)
+            self.log(f"{tid}: resumed after an interrupted {st['history'][-1]['role']} session "
+                     f"(interruptions {st['interrupted']}; attempts kept at {st['impl_attempts']})")
+            if st["interrupted"] > 3:
+                self.ask(f"{tid} was interrupted {st['interrupted']} times. Answer to continue or STOP.")
+        max_cycles = c["resource_limits"]["max_cycles"]
+        while st["status"] in ("READY", "IMPLEMENTING", "VERIFYING"):
+            if st["status"] == "VERIFYING" and st.get("impl"):
+                if self.verify(st, c, header, st["impl"]["commit"]) == "PASS":
+                    break
+                st["impl"], st["status"] = None, "IMPLEMENTING"
+                self.save(st)
+                continue
+            if st["impl_attempts"] >= max_cycles:
+                st["status"] = "ABORTED"
+                self.save(st)
+                self.metrics(st, c, "ABORTED")
+                self.log(f"{tid}: ABORTED after {st['impl_attempts']} cycles")
+                return "ABORTED"
+            err = self.preconditions(st, c)
+            if err:   # nothing is started: zero implementer sessions while a precondition fails
+                st.setdefault("precondition_failures", 0)
+                st["precondition_failures"] += 1
+                st["history"].append({"at": now(), "event": "PRECONDITION_FAILED", "detail": err})
+                self.save(st)
+                self.log(f"{tid}: precondition failed, implementer not started — {err}")
+                self.ask(f"{tid}: precondition failed, the operation was not started: {err}. Fix it and answer.")
+                return "RETRY"
+            st["status"] = "IMPLEMENTING"
+            n = st["impl_attempts"] + 1
+            h = {**header, "CYCLE": f"{n}/{max_cycles}", "REPORT-PATH": tdir / f"impl_c{n}.md",
+                 "BRANCH-PREFIX": f"task/{tid}-", "PREVIOUS-FAIL-REPORT": st.get("last_fail") or "(none)"}
+            im = self.role_session(st, "implementer", self.model_for("implementer", c),
+                                   self.prompt("implementer", h, [f"Contract: {st['contract_file']}"]))
+            st["impl_attempts"] = n
+            why = im.get("_error") or (f"BLOCKED: {im['reason']}" if im["status"] == "BLOCKED"
+                                       else self.check_impl(st, im, c))
+            if why:
+                st["failures"].append("IMPLEMENTER")
+                st["last_fail"] = self.fail_report(st, f"controller_c{n}.md", f"Controller rejected the implementation: {why}\n")
+                self.log(f"{tid}: implementation rejected — {why}")
+                self.save(st)
+                continue
+            st["impl"] = {k: im[k] for k in ("repo_path", "branch", "commit", "report_path")}
+            st["changes"] = None
+            if im["commit"]:
+                base = git(im["repo_path"], "merge-base", "main", im["commit"])[1]
+                ch = self.changes(im["repo_path"], base, im["commit"], c)
+                st["changes"] = {k: ch[k] for k in ("files", "net_loc", "measured", "drift")}
+                if ch["out_of_scope"] or ch["over_budget"]:
+                    st["failures"].append("SCOPE")
+                    st["last_fail"] = self.fail_report(st, f"controller_c{n}.md", "Mechanical FAIL cause=SCOPE\n"
+                                                       f"Out of scope: {ch['out_of_scope']}\nOver budget: {ch['over_budget']}\n")
+                    self.log(f"{tid}: mechanical FAIL (scope/budget) {ch['out_of_scope']} {ch['over_budget']}")
+                    st["impl"] = None
+                    self.save(st)
+                    continue
+            st["status"] = "VERIFYING"
+            self.save(st)
+        return self.finish(st, c, phase, header)
+
+    def verify(self, st: dict, c: dict, header: dict, commit: str) -> str:
+        tid, tdir, repo = st["task_id"], self.pj.tasks / st["task_id"], self.pj.repo()
+        while True:
+            if repo and git(repo, "status", "--porcelain")[1]:
+                raise Stop("working tree not clean before verification")
+            st["verify_base_main"] = git(repo, "rev-parse", "main")[1] if repo else ""
+            n = st["impl_attempts"]
+            h = {**header, "VERIFY-COMMIT": commit or "(no commit: operations task)",
+                 "BRANCH": st["impl"]["branch"] or "-", "IMPLEMENTATION-REPORT": st["impl"]["report_path"],
+                 "MECHANICAL-CHECKS": json.dumps(st.get("changes") or {}), "REPORT-PATH": tdir / f"verify_c{n}.md"}
+            vr = self.role_session(st, "verifier", self.model_for("verifier", c), self.prompt("verifier", h, [
+                f"Contract: {st['contract_file']}", f"Implementation report: {st['impl']['report_path']}",
+                f"Invariants: {self.pj.doc_root() / self.cfg['invariants_file']}"]))
+            if "_error" in vr:
+                st["env_retries"] += 1
+                if st["env_retries"] > 2:
+                    self.ask(f"{tid}: verifier session keeps failing ({vr['_error']}). How to continue?")
+                continue
+            errs = [] if vr["contract_sha256"] == st["contract_sha256"] else ["verifier used another contract hash"]
+            errs += C.verifier_consistency(vr, c, commit, (st.get("changes") or {}).get("drift", "NONE"))
+            if not Path(vr["report_path"]).is_file():
+                errs.append("verification report file missing")
+            st["new_findings"] = st.get("new_findings", 0) + vr.get("new_findings", 0)
+            st["scientific_result"] = vr["scientific_result"]
+            if vr["verdict"] == "FAIL" and vr["cause"] == "ENVIRONMENT":
+                st["env_retries"] += 1
+                self.save(st)
+                self.log(f"{tid}: environment failure (not counted as a cycle): {vr['reason'][:200]}")
+                if st["env_retries"] > 2:
+                    self.ask(f"{tid}: repeated environment failures: {vr['reason']}. Fix the environment and answer.")
+                self._wait_foreign()
+                continue
+            if vr["verdict"] == "PASS" and not errs:
+                err = None
+                if c["risk_level"] in ("HIGH", "CRITICAL") and commit:   # full suite only for repository changes
+                    err = self.run_checks(st, c, commit, "full")
+                err = err or self.run_checks(st, c, commit or "HEAD", "mechanical")
+                if c["task_id"] == (self.cfg["plan"].get("plan_task") or "") and self.cfg["plan"].get("source") == "generated":
+                    err = err or self._check_plan(commit)
+                if err:
+                    vr = {**vr, "verdict": "FAIL", "cause": "REGRESSION"}
+                    errs = [err]
+                else:
+                    st["status"], st["verified_commit"] = "VERIFIED", commit
+                    self.save(st)
+                    self.log(f"{tid}: PASS ({vr['scientific_result']})")
+                    return "PASS"
+            st["failures"].append(vr["cause"] if vr["verdict"] == "FAIL" else "INVALID_REPORT")
+            st["last_fail"] = vr["report_path"] if not errs else self.fail_report(
+                st, f"controller_verify_c{n}.md", "Verification not accepted:\n- " + "\n- ".join(errs) +
+                f"\nVerifier report: {vr['report_path']}\n")
+            self.log(f"{tid}: verification FAIL/invalid — {vr['cause']} {'; '.join(errs)[:300]}")
+            self.save(st)
+            return "FAIL"
+
+    def _check_plan(self, commit: str) -> str | None:
+        rc, txt = git(self.pj.repo(), "show", f"{commit}:{self.cfg['plan']['plan_file']}")
+        if rc:
+            return "plan file not present in the verified commit"
+        try:
+            plan = json.loads(txt)
+        except json.JSONDecodeError:
+            return "plan file is not JSON"
+        errs = C.validate_plan(plan, Path(self.cfg["brief_file"]).read_text(encoding="utf-8"))
+        return "plan invalid: " + "; ".join(errs[:5]) if errs else None
+
+    # ---------------------------------------------------------------- document, integrate, publish
+    def finish(self, st: dict, c: dict, phase: dict, header: dict) -> str:
+        tid, tdir, repo = st["task_id"], self.pj.tasks / st["task_id"], self.pj.repo()
+        if st["status"] in ("VERIFIED", "DOCUMENTING"):
+            is_gate = tid == phase["gate_task"]
+            branch = st["impl"]["branch"] or f"task/{tid}-docs"
+            h = {**header, "BRANCH": branch, "VERIFIED-COMMIT": st.get("verified_commit") or "-",
+                 "IMPLEMENTATION-REPORT": st["impl"]["report_path"], "REPORT-PATH": tdir / "doc.md",
+                 "DOC-GLOBS": json.dumps(self.cfg["doc_globs"]), "CODE-GLOBS": json.dumps(self.cfg["code_globs"]),
+                 "SCIENTIFIC-RESULT": st.get("scientific_result"),
+                 "FINDINGS-FILE": self.cfg["findings_file"]}
+            if is_gate:
+                write_json(tdir / "phase_metrics.json", self.phase_metrics(phase["id"]))
+                h.update({"PHASE-GATE": phase["id"], "PHASE-METRICS": tdir / "phase_metrics.json",
+                          "HEALTH-REPORT": self.cfg["health_report_path"].format(phase=phase["id"])})
+            st["status"] = "DOCUMENTING"
+            self.save(st)
+            doc = self.role_session(st, "documenter", self.model_for("documenter", c), self.prompt("documenter", h, [
+                f"Contract: {st['contract_file']}", f"Verification report: {tdir / ('verify_c%d.md' % st['impl_attempts'])}"]))
+            err = doc.get("_error") or (doc["reason"] if doc["status"] == "BLOCKED" else None)
+            if not err and doc["contract_sha256"] != st["contract_sha256"]:
+                err = "documenter used another contract hash"
+            if not err and doc["doc_commit"]:
+                err = self._check_doc(st, c, doc, branch, is_gate, phase, header)
+            elif not err and repo and is_gate:
+                err = "a phase gate must commit its health report"
+            if err:
+                st["status"] = "VERIFIED"
+                self.save(st)
+                self.ask(f"{tid}: documentation not accepted: {err}")
+                return "RETRY"
+            st["doc"] = {k: doc[k] for k in ("branch", "doc_commit", "report_path")}
+            st["status"] = "INTEGRATING"
+            self.save(st)
+        if st["status"] == "INTEGRATING":
+            self.checkpoint()
+            err = self.integrate(st, c)
+            if err:
+                self.save(st)
+                self.ask(f"{tid}: integration blocked: {err}")
+                return "RETRY"
+        if st["status"] == "PUBLISHING":
+            err = self.publish(st)
+            if err:
+                self.save(st)
+                self.ask(f"{tid}: publication not confirmed: {err}")
+                return "RETRY"
+        for b in {(st.get("impl") or {}).get("branch"), (st.get("doc") or {}).get("branch")} - {None, ""}:
+            if repo and st.get("merge_sha"):
+                git(repo, "branch", "-d", b)
+        st["status"] = "DONE"
+        self.save(st)
+        self.metrics(st, c, "DONE")
+        self.log(f"{tid}: DONE")
+        return "DONE"
+
+    def _check_doc(self, st, c, doc, branch, is_gate, phase, header) -> str | None:
+        repo = self.pj.repo()
+        base = st.get("verified_commit") or git(repo, "rev-parse", "main")[1]
+        if git(repo, "rev-parse", f"refs/heads/{branch}")[1] != doc["doc_commit"] or doc["branch"] != branch:
+            return f"documentation commit is not the head of {branch}"
+        if git(repo, "status", "--porcelain")[1]:
+            return "working tree not clean after documentation"
+        _, names = git(repo, "diff", "--name-only", f"{base}..{doc['doc_commit']}")
+        non_doc = [f for f in names.splitlines() if f and not self.is_doc(f)]
+        if is_gate:
+            hp = self.cfg["health_report_path"].format(phase=phase["id"])
+            if git(repo, "cat-file", "-e", f"{doc['doc_commit']}:{hp}")[0]:
+                return f"phase gate needs the health report {hp}"
+        # Final content check: whatever the verifier says, the content that will be integrated must respect
+        # the contract scope and budget (documentation is the documenter's own scope). Metrics are recomputed.
+        fin = self.changes(repo, git(repo, "merge-base", "main", doc["doc_commit"])[1], doc["doc_commit"], c, doc_exempt=True)
+        st["changes"] = {k: fin[k] for k in ("files", "net_loc", "measured", "drift")}
+        if fin["out_of_scope"] or fin["over_budget"]:
+            return (f"the documentation commit brings content outside the contract: out of scope {fin['out_of_scope']}, "
+                    f"over budget {fin['over_budget']} (scope changes need a contract revision)")
+        if non_doc:   # documentation touched executable content: the integrated tree must be re-verified
+            self.log(f"{st['task_id']}: documenter changed non-doc files {non_doc}; re-verifying")
+            st["impl"]["commit"] = doc["doc_commit"]
+            if self.verify(st, c, header, doc["doc_commit"]) != "PASS":
+                return f"re-verification after documentation changes failed ({non_doc})"
+        return None
+
+    def integrate(self, st: dict, c: dict) -> str | None:
+        """Merge in a temporary worktree; run checks on the tree that will be integrated if main moved
+        or the risk requires it; then fast-forward main. A stale PASS never accepts a different tree."""
+        repo, tid = self.pj.repo(), st["task_id"]
+        head = (st.get("doc") or {}).get("doc_commit") or (st.get("impl") or {}).get("commit")
+        if not head:
+            st["status"] = "PUBLISHING"
+            return None
+        if st.get("merge_sha") and not git(repo, "merge-base", "--is-ancestor", st["merge_sha"], "main")[0]:
+            st["status"] = "PUBLISHING"   # already merged before an interruption
+            return None
+        main = git(repo, "rev-parse", "main")[1]
+        # The merged tree differs from the verified tree iff main has commits the verified head lacks.
+        moved = git(repo, "merge-base", "--is-ancestor", main, head)[0] != 0
+        tmp = Path(tempfile.mkdtemp(prefix="val-merge-"))
+        wt = tmp / "wt"
+        try:
+            rc, out = git(repo, "worktree", "add", "--detach", str(wt), main)
+            if rc:
+                return f"cannot create merge worktree: {out[:200]}"
+            ident = [] if git(repo, "config", "user.email")[1] else ["-c", "user.name=verified-agent-loop", "-c",
+                                                                       "user.email=verified-agent-loop@localhost"]
+            rc, out = git(wt, *ident, "merge", "--no-ff", "-m", f"Merge {tid}\n\nTask: {tid}\nMerged-by: verified-agent-loop", head)
+            if rc:
+                return f"merge conflict: {out[:300]}"
+            merge_sha = git(wt, "rev-parse", "HEAD")[1]
+            _, names = git(repo, "diff", "--name-only", f"{main}...{head}")
+            code = [f for f in names.splitlines() if f and not self.is_doc(f)]
+            need = moved or (c["risk_level"] in ("HIGH", "CRITICAL") and bool(code))
+            cmd = self.cfg.get("integration_check_command") or self.cfg.get("full_test_command")
+            if need and moved and not cmd:
+                return "main has commits the verified head lacks and no integration_check_command is configured (fail closed)"
+            if need and cmd:
+                rc, out = run(cmd, cwd=wt, timeout=c["resource_limits"].get("wall_clock_s", 3600))
+                (self.pj.tasks / tid / "integration_check.log").write_text(out)
+                if rc:
+                    return f"integration check failed on the merged tree ({cmd})"
+        finally:
+            git(repo, "worktree", "remove", "--force", str(wt))
+            shutil.rmtree(tmp, ignore_errors=True)
+        if git(repo, "checkout", "main")[0] or git(repo, "merge", "--ff-only", merge_sha)[0]:
+            return "fast-forward of main failed"
+        st["merge_sha"], st["status"] = merge_sha, "PUBLISHING"
+        self._op(st, {"op": "merge", "sha": merge_sha})
+        self.save(st)
+        return None
+
+    def sync_check(self) -> None:
+        """Before new work: local main must contain the remote main (no silent divergence)."""
+        repo, r = self.pj.repo(), self.cfg["remote"]
+        if not repo or r["mode"] == "none" or git(repo, "config", "--get", f"remote.{r['name']}.url")[0]:
+            return
+        if git(repo, "fetch", r["name"], "main", timeout=300)[0] == 0 and \
+                git(repo, "merge-base", "--is-ancestor", f"{r['name']}/main", "main")[0]:
+            self.ask("Local main does not contain the remote main (divergence). Reconcile and answer 'continue'.")
+
+    def publish(self, st: dict) -> str | None:
+        """Fail-closed push gate, push, and SHA reconciliation. No reset on ambiguity."""
+        repo, r = self.pj.repo(), self.cfg["remote"]
+        if not repo or not st.get("merge_sha"):
+            return None
+        has_remote = git(repo, "config", "--get", f"remote.{r['name']}.url")[0] == 0
+        if r["mode"] == "none" or (not has_remote and not self.pj.remote_required()):
+            self.log(f"{st['task_id']}: local integration only ({'no remote in this project' if r['mode'] == 'none' else 'remote not required yet'})")
+            return None
+        if not has_remote:
+            return f"remote '{r['name']}' is required but not configured"
+        rc, out = git(repo, "fetch", r["name"], "main", timeout=300)
+        remote_main = git(repo, "rev-parse", f"{r['name']}/main")[1] if rc == 0 else None
+        if remote_main == st["merge_sha"] or (remote_main and not git(repo, "merge-base", "--is-ancestor",
+                                                                     st["merge_sha"], f"{r['name']}/main")[0]):
+            return None   # already published (e.g. before an interruption)
+        rng = f"{remote_main}..{st['merge_sha']}" if remote_main else st["merge_sha"]
+        err = self.push_gate(repo, rng)
+        if err:
+            return f"push gate: {err}"
+        rc, out = git(repo, "push", r["name"], f"{st['merge_sha']}:refs/heads/main", timeout=600)
+        rc2, ls = git(repo, "ls-remote", r["name"], "refs/heads/main", timeout=120)
+        got = ls.split()[0] if rc2 == 0 and ls else None
+        self._op(st, {"op": "push", "rc": rc, "remote": got})
+        if got == st["merge_sha"]:
+            return None
+        if got == remote_main:
+            return f"push not received by the remote (rc {rc}): {out[:200]}; local main keeps the merge"
+        return f"ambiguous remote state (remote main {got}); reconcile manually"
+
+    def push_gate(self, repo, rng: str) -> str | None:
+        r = self.cfg["remote"]
+        if r["mode"] == "github_private":
+            url = git(repo, "config", "--get", f"remote.{r['name']}.url")[1]
+            m = re.search(r"github\.com[:/]([^/]+)/([^/]+?)(?:\.git)?/?$", url)
+            if not m:
+                return f"cannot verify visibility: remote is not a GitHub repository ({url!r})"
+            rc, vis = run([self.cfg.get("gh_executable", "gh"), "repo", "view", f"{m[1]}/{m[2]}", "--json",
+                           "visibility", "-q", ".visibility"], timeout=60)
+            if rc or vis.strip().upper() != "PRIVATE":
+                return f"remote not verified PRIVATE ({vis.strip()[:100]})"
+        _, objs = git(repo, "rev-list", "--objects", rng)
+        if objs:
+            rc, sizes = run(["git", "-C", str(repo), "cat-file", "--batch-check=%(objecttype) %(objectsize) %(rest)"],
+                            inp="\n".join(o.split()[0] for o in objs.splitlines()))
+            if rc:
+                return "cannot measure object sizes"
+            big = [ln for ln in sizes.splitlines() if ln.startswith("blob ") and int(ln.split()[1]) > r["max_blob_mb"] << 20]
+            if big:
+                return f"blobs larger than {r['max_blob_mb']} MB: {big[:3]}"
+        cmd = [a.replace("{range}", rng).replace("{repo}", str(repo)) for a in r["scanner_cmd"]]
+        rc, out = run(cmd, timeout=900)
+        if rc == r["scanner_found_exit"]:
+            return "secret scanner found possible secrets"
+        if rc != 0:
+            return f"secret scanner did not complete (rc {rc}: {out[:150]}); failing closed"
+        return None
+
+    def _op(self, st: dict, op: dict) -> None:
+        with (self.pj.tasks / st["task_id"] / "ops.jsonl").open("a") as fh:
+            fh.write(json.dumps({"at": now(), "by": "controller", **op}) + "\n")
+
+    # ---------------------------------------------------------------- metrics & health
+    def _account(self, st: dict, role: str, res: dict) -> None:
+        st["models"][role] = res.get("_model", "")
+        for k, f in (("tokens_in", "_in"), ("tokens_out", "_out")):
+            st[k] = None if res.get(f) is None or st.get(k) is None else st[k] + res[f]
+        st["cost"] = None if res.get("_cost") is None or st.get("cost") is None else round(st["cost"] + res["_cost"], 4)
+
+    def metrics(self, st: dict, c: dict, result: str) -> None:
+        new = not self.pj.metrics.exists()
+        row = {"timestamp": now(), "project": self.cfg["project_name"], "phase": st.get("phase"),
+               "task_id": st["task_id"], "task_type": c["task_type"], "risk_level": c["risk_level"],
+               "complexity": c["complexity"], "result": result, "cycles": st["impl_attempts"],
+               "not_ready_count": st["not_ready_count"], "env_retries": st["env_retries"],
+               "interrupted": st["interrupted"], "failure_types": "|".join(st["failures"]),
+               "files_changed": len((st.get("changes") or {}).get("files", [])) if st.get("changes") else 0,
+               "net_loc": (st.get("changes") or {}).get("net_loc", 0), "new_findings": st.get("new_findings", 0),
+               "duration_seconds": int(time.time() - st["started"]),
+               **{f"model_{r}": st["models"].get(r, "") for r in ROLES},
+               "input_tokens": st["tokens_in"] if st.get("tokens_in") is not None else "n/a",
+               "output_tokens": st["tokens_out"] if st.get("tokens_out") is not None else "n/a",
+               "cli_estimated_cost_usd": st["cost"] if st.get("cost") is not None else "n/a"}
+        with self.pj.metrics.open("a", newline="") as fh:
+            w = csv.DictWriter(fh, fieldnames=METRIC_FIELDS)
+            if new:
+                w.writeheader()
+            w.writerow(row)
+
+    def phase_metrics(self, phase: str) -> dict:
+        rows = []
+        if self.pj.metrics.exists():
+            with self.pj.metrics.open() as fh:
+                rows = list(csv.DictReader(fh))
+        rows = [r for r in rows if r["phase"] == phase]
+        done = [r for r in rows if r["result"] == "DONE"]
+        return {"phase": phase, "main_commit": git(self.pj.repo(), "rev-parse", "main")[1] if self.pj.repo() else None,
+                "tasks_done": len(done), "tasks_aborted": sum(r["result"] == "ABORTED" for r in rows),
+                "first_cycle_pass_rate": round(sum(r["cycles"] == "1" for r in done) / len(done), 3) if done else None,
+                "average_cycles": round(sum(int(r["cycles"]) for r in done) / len(done), 2) if done else None,
+                "not_ready_total": sum(int(r["not_ready_count"]) for r in rows),
+                "health_targets": "see docs/verification.md, Metrics (indicators, not guarantees)"}
+
+    def _wait_foreign(self) -> None:
+        waited = 0
+        while (fp := foreign_processes(self.cfg, self.run_id)):
+            if waited >= self.cfg["foreign_wait_s"]:
+                self.ask("Foreign processes keep working on the project: " + json.dumps(fp)[:600])
+                return
+            self.log(f"foreign activity on the project ({len(fp)} processes); waiting 5 min")
+            time.sleep(300)
+            waited += 300
+
+    # ---------------------------------------------------------------- main loop
+    def loop(self, max_tasks: int) -> int:
+        lock = Lock(self.pj.state / "controller.lock")
+        err = lock.acquire()
+        if err:
+            print(err)
+            return EXIT_BLOCKED
+        try:
+            problems = [r for r in preflight_checks(self.cfg, essential=True) if r[0] == "FAIL"]
+            if problems:
+                for p in problems:
+                    print(f"[FAIL] {p[1]}: {p[2]}")
+                return EXIT_BLOCKED
+            aborts = 0
+            for _ in range(max_tasks):
+                self.checkpoint()
+                self._wait_foreign()
+                phase, last = self.pj.active_phase()
+                if phase is None:
+                    self.status("All phases closed.")
+                    return EXIT_OK
+                self.sync_check()
+                tid = self.pj.open_task()
+                st = self.tstate(tid) if tid else self.decide(phase, last)
+                if st is None:
+                    continue
+                if tid:
+                    self.log(f"resuming {tid} at stage {st['status']} (attempts {st['impl_attempts']})")
+                result = self.run_task(st, phase)
+                aborts = aborts + 1 if result == "ABORTED" else 0 if result == "DONE" else aborts
+                if aborts >= 2:
+                    self.ask(f"Two tasks aborted in a row (last {st['task_id']}; reports in {self.pj.tasks / st['task_id']}). "
+                             "Retries without progress must end in diagnosis and redesign: how should we continue?")
+                    aborts = 0
+                if result == "DONE" and st["task_id"] == phase["gate_task"]:
+                    self.log(f"PHASE CLOSED: {phase['id']}")
+                    self.notify(f"phase {phase['id']} closed")
+                    if phase["id"] == self.cfg.get("stop_after_phase"):
+                        self.status(f"Phase {phase['id']} closed: configured stop point reached.")
+                        return EXIT_OK
+                    if self.cfg["on_phase_close"] == "ask" and phase["id"] != "PLAN":
+                        self.ask(f"Phase {phase['id']} is closed. Answer 'continue' or give instructions.")
+            self.status(f"max tasks ({max_tasks}) reached")
+            return EXIT_OK
+        except Stop as s:
+            self.status(f"STOPPED: {s}")
+            return EXIT_OK
+        except NeedUser as q:
+            self.status(f"STOPPED: no answer to: {q}")
+            return EXIT_BLOCKED
+        finally:
+            lock.release()
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description="verified-agent-loop controller")
+    ap.add_argument("--config", required=True)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("preflight", help="check requirements; starts no implementation agent")
+    p.add_argument("--probe-models", action="store_true", help="one tiny real call per configured model")
+    r = sub.add_parser("run", help="run the four-role cycle")
+    r.add_argument("--max-tasks", type=int, default=1000)
+    sub.add_parser("status", help="show phase, open task and last status")
+    a = ap.parse_args(argv)
+    cfg = load_config(a.config)
+    if a.cmd == "preflight":
+        res = preflight_checks(cfg, probe=a.probe_models)
+        for r_, n, d in res:
+            print(f"[{r_:7}] {n}: {d}")
+        fails, pend = sum(r_ == "FAIL" for r_, *_ in res), sum(r_ == "PENDING" for r_, *_ in res)
+        code = EXIT_BLOCKED if fails else EXIT_PENDING if pend else EXIT_OK
+        print(f"\nRESULT: {['READY', 'BLOCKED', '', 'PENDING'][code]} ({fails} failed, {pend} pending) — "
+              f"core {CORE_VERSION}, exit {code}")
+        return code
+    if a.cmd == "status":
+        pj = Project(cfg)
+        ph, _ = pj.active_phase()
+        tid = pj.open_task()
+        print(f"core {CORE_VERSION} · project {cfg['project_name']} · active phase {ph['id'] if ph else '(none)'}")
+        print(f"open task: {tid} {pj.task_state(tid).get('status') if tid else ''}")
+        st = pj.state / "LAST_STATUS.txt"
+        print(st.read_text() if st.exists() else "(no status yet)")
+        return EXIT_OK
+    return Controller(cfg, a).loop(a.max_tasks)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

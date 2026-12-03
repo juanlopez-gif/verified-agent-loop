@@ -1,0 +1,3 @@
+#!/bin/sh
+# Stand-in for gitleaks (tests only): exit code from FAKE_GITLEAKS_EXIT (0 clean, 3 secrets, other = error).
+exit "${FAKE_GITLEAKS_EXIT:-0}"

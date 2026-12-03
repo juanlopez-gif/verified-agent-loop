@@ -1,0 +1,23 @@
+{
+  "config_schema_version": 1,
+  "project_name": "my-project",
+  "state_dir": "~/.local/state/verified-agent-loop/my-project",
+  "rules_candidates": ["~/code/my-project/RULES.md"],
+  "repo_candidates": ["~/code/my-project"],
+  "brief_file": "{profile}/BRIEF.md",
+  "plan": {"source": "generated", "plan_file": "PLAN.json", "plan_task": "PLAN-T01"},
+  "invariants_file": "INVARIANTS.md",
+  "doc_globs": ["*.md", "docs/**", "PLAN.json"],
+  "code_globs": ["**/*.py", "src/**"],
+  "dependency_files": ["requirements.txt"],
+  "cli_flag_regex": "add_argument\\(\\s*['\"]--",
+  "full_test_command": "python3 -m pytest -q",
+  "remote": {"mode": "github_private", "name": "origin"},
+  "foreign_processes": {"watch_roots": ["~/code/my-project"], "exe": ["pytest"], "python_modules": ["pytest"]},
+  "on_phase_close": "ask",
+  "provider": {"executable": "claude",
+               "models": {"implementer": {"routine": "sonnet", "hard": "opus", "critical": "opus"},
+                          "verifier": {"routine": "opus", "hard": "opus", "critical": "opus"},
+                          "documenter": {"routine": "sonnet", "hard": "sonnet", "critical": "sonnet"}},
+               "max_usd_per_session": {"decider": 5, "implementer": 15, "verifier": 10, "documenter": 3}}
+}

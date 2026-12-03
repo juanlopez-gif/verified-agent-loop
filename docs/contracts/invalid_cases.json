@@ -1,0 +1,109 @@
+[
+ {
+  "name": "readiness_bare_boolean",
+  "why": "Readiness items need a status and evidence, not a boolean.",
+  "patch": {
+   "readiness": {
+    "problem_reproduced": true
+   }
+  },
+  "expect_error": "readiness.problem_reproduced must be {status: MET|NOT_APPLICABLE, evidence: <text>}"
+ },
+ {
+  "name": "bugfix_not_reproduced",
+  "why": "A BUGFIX must have reproduced the problem before it is ready.",
+  "patch": {
+   "readiness": {
+    "problem_reproduced": {
+     "status": "NOT_APPLICABLE",
+     "evidence": "not tried"
+    }
+   }
+  },
+  "expect_error": "BUGFIX requires readiness.problem_reproduced MET with evidence"
+ },
+ {
+  "name": "bugfix_without_reproduction",
+  "why": "A BUGFIX states how to reproduce the bug and which regression test proves the fix.",
+  "patch": {
+   "bugfix": null
+  },
+  "expect_error": "BUGFIX needs bugfix.reproduction and bugfix.regression_test (or no_test_justification)"
+ },
+ {
+  "name": "operations_touching_code",
+  "why": "OPERATIONS cannot be used to change code without code review.",
+  "patch": {
+   "task_type": "OPERATIONS",
+   "mechanical_checks": [
+    {
+     "cmd": "true",
+     "expect_exit": 0
+    }
+   ]
+  },
+  "expect_error": "OPERATIONS cannot change code (use a code task type); code paths in scope: ['textstats.py', 'tests/test_textstats.py']"
+ },
+ {
+  "name": "documentation_with_code_under_doc_glob",
+  "why": "A .py file under docs/ is code, not documentation.",
+  "patch": {
+   "task_type": "DOCUMENTATION",
+   "scope": {
+    "allowed_files": [
+     "docs/tool.py"
+    ]
+   }
+  },
+  "expect_error": "DOCUMENTATION may only touch documentation; non-doc paths in scope: ['docs/tool.py']"
+ },
+ {
+  "name": "criterion_without_check",
+  "why": "Every acceptance criterion needs a command.",
+  "patch": {
+   "acceptance_criteria": [
+    {
+     "id": "AC1",
+     "statement": "works"
+    }
+   ]
+  },
+  "expect_error": "acceptance_criteria[0] needs id, statement and a concrete check"
+ },
+ {
+  "name": "too_many_cycles",
+  "why": "At most three verification cycles per task.",
+  "patch": {
+   "resource_limits": {
+    "max_cycles": 5
+   }
+  },
+  "expect_error": "resource_limits.max_cycles must be 1..3"
+ },
+ {
+  "name": "critical_without_controls",
+  "why": "CRITICAL risk requires critical_controls.",
+  "patch": {
+   "risk_level": "CRITICAL"
+  },
+  "expect_error": "CRITICAL needs critical_controls.independent_evidence/backup_precondition/fresh_environment (use 'NOT_APPLICABLE: <reason>' where it does not apply)"
+ },
+ {
+  "name": "unknown_type",
+  "why": "The task type list is closed.",
+  "patch": {
+   "task_type": "HOTFIX"
+  },
+  "expect_error": "task_type 'HOTFIX' not in ('BUGFIX', 'FEATURE', 'REFACTOR', 'CLEANUP', 'PERFORMANCE', 'SCIENTIFIC', 'DOCUMENTATION', 'OPERATIONS', 'ROLLBACK')"
+ },
+ {
+  "name": "unknown_invariant",
+  "why": "Affected invariants must exist in the project's invariants file.",
+  "patch": {
+   "affected_invariants": [
+    "INV-999"
+   ]
+  },
+  "expect_error": "affected_invariants not in the invariants file: ['INV-999']"
+ }
+]

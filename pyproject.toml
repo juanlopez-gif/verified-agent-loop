@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "verified-agent-loop"
+dynamic = ["version"]
+description = "Deterministic controller for a four-role (Decision Maker, Implementer, Verifier, Documenter) development cycle with Claude Code"
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = []          # standard library only
+# No license is granted yet: see LICENSE-PENDING.md. This is a private repository.
+classifiers = ["Private :: Do Not Upload", "Operating System :: POSIX :: Linux"]
+
+[project.scripts]
+verified-agent-loop = "verified_agent_loop.__main__:main"
+verified-agent-loop-backup = "verified_agent_loop.__main__:backup_main"
+
+[tool.setuptools]
+packages = ["verified_agent_loop"]
+
+[tool.setuptools.package-data]
+verified_agent_loop = ["VERSION", "roles/*.md", "templates/*.json", "templates/*.md"]
+
+[tool.setuptools.dynamic]
+version = {file = "verified_agent_loop/VERSION"}

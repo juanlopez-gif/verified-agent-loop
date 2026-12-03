@@ -1,0 +1,35 @@
+{
+  "config_schema_version": 1,
+  "project_name": "minimal-calculator",
+  "state_dir": "{workdir}/state",
+  "rules_candidates": [
+    "{workdir}/repo/RULES.md"
+  ],
+  "repo_candidates": [
+    "{workdir}/repo"
+  ],
+  "brief_file": "{profile}/BRIEF.md",
+  "plan": {
+    "source": "generated",
+    "plan_file": "PLAN.json",
+    "plan_task": "PLAN-T01"
+  },
+  "invariants_file": "INVARIANTS.md",
+  "doc_globs": [
+    "*.md",
+    "docs/**",
+    "PLAN.json"
+  ],
+  "code_globs": [
+    "**/*.py"
+  ],
+  "full_test_command": "python3 -m unittest -q",
+  "remote": {
+    "mode": "none"
+  },
+  "on_phase_close": "continue",
+  "provider": {
+    "executable": "claude"
+  },
+  "min_free_gb": 1
+}

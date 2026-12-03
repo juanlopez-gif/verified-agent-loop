@@ -1,0 +1,61 @@
+{
+ "_comment": "Simulated provider script for the textstats demo. No model is called. The decider step for TS1-T01 is filled from contract.json by run_demo.py.",
+ "decider": [
+  {
+   "task_id": "TS1-T01",
+   "contract": "@contract.json"
+  },
+  {
+   "gate": true,
+   "contract": {
+    "task_type": "OPERATIONS",
+    "title": "TS1 gate: acceptance on main",
+    "scope": {
+     "allowed_files": [
+      "docs/gate-TS1.md"
+     ],
+     "forbidden_paths": [
+      ".github/**"
+     ]
+    },
+    "affected_invariants": [
+     "INV-001",
+     "INV-002"
+    ],
+    "mechanical_checks": [
+     {
+      "cmd": "test \"$(printf 'hello - world' | python3 textstats.py)\" = 2",
+      "expect_exit": 0
+     },
+     {
+      "cmd": "python3 textstats.py a b",
+      "expect_exit": 2
+     },
+     {
+      "cmd": "python3 -m unittest -q",
+      "expect_exit": 0
+     }
+    ]
+   }
+  }
+ ],
+ "implementer": [
+  {
+   "files": {
+    "textstats.py": "\"\"\"textstats: tiny text statistics utility.\n\n    python3 textstats.py [FILE]      # prints the number of words in FILE (or standard input)\n\"\"\"\nimport sys\n\n\ndef word_count(text: str) -> int:\n    \"\"\"Number of words in text: whitespace-separated tokens with at least one letter or digit.\"\"\"\n    return sum(1 for token in text.split() if any(ch.isalnum() for ch in token))\n\n\ndef main(argv) -> int:\n    if len(argv) > 1:\n        print(\"usage: textstats.py [FILE]\", file=sys.stderr)\n        return 2\n    text = open(argv[0], encoding=\"utf-8\").read() if argv else sys.stdin.read()\n    print(word_count(text))\n    return 0\n\n\nif __name__ == \"__main__\":\n    sys.exit(main(sys.argv[1:]))\n",
+    "tests/test_textstats.py": "import unittest\n\nfrom textstats import word_count\n\n\nclass WordCount(unittest.TestCase):\n    def test_simple_sentence(self):\n        self.assertEqual(word_count(\"the quick brown fox\"), 4)\n\n    def test_empty_text(self):\n        self.assertEqual(word_count(\"\"), 0)\n\n    def test_punctuation_only_tokens(self):\n        self.assertEqual(word_count(\"hello - world\"), 2)\n        self.assertEqual(word_count(\"-- --\"), 0)\n        self.assertEqual(word_count(\"a-b ...hello a\u00f1o\"), 3)\n"
+   }
+  },
+  {
+   "files": {
+    "docs/gate-TS1.md": "TS1 gate: acceptance commands executed by the controller\n"
+   }
+  }
+ ],
+ "verifier": [
+  {}
+ ],
+ "documenter": [
+  {}
+ ]
+}

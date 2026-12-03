@@ -1,0 +1,39 @@
+{
+  "config_schema_version": 1,
+  "project_name": "textstats-example",
+  "state_dir": "{workdir}/state",
+  "rules_candidates": [
+    "{workdir}/repo/RULES.md"
+  ],
+  "repo_candidates": [
+    "{workdir}/repo"
+  ],
+  "plan": {
+    "source": "static",
+    "phases": [
+      {
+        "id": "TS1",
+        "plan_file": "docs/TS1.md",
+        "gate_task": "TS1-GATE"
+      }
+    ]
+  },
+  "invariants_file": "INVARIANTS.md",
+  "doc_globs": [
+    "*.md",
+    "docs/**"
+  ],
+  "code_globs": [
+    "**/*.py"
+  ],
+  "full_test_command": "python3 -m unittest -q",
+  "remote": {
+    "mode": "none"
+  },
+  "on_phase_close": "continue",
+  "stop_after_phase": "TS1",
+  "provider": {
+    "executable": "claude"
+  },
+  "min_free_gb": 1
+}

@@ -1,0 +1,138 @@
+{
+  "contract_schema_version": 1,
+  "task_id": "TS1-T01",
+  "title": "Do not count punctuation-only tokens as words",
+  "phase": "TS1",
+  "stage": "",
+  "task_type": "BUGFIX",
+  "risk_level": "LOW",
+  "complexity": "routine",
+  "reversible": true,
+  "revision": 1,
+  "revision_reason": "",
+  "depends_on": [],
+  "blocks": [],
+  "readiness": {
+    "problem_reproduced": {
+      "status": "MET",
+      "evidence": "printf 'hello - world' | python3 textstats.py prints 3"
+    },
+    "evidence_available": {
+      "status": "MET",
+      "evidence": "textstats.py word_count() uses text.split() without filtering"
+    },
+    "scope_bounded": {
+      "status": "MET",
+      "evidence": "two files in scope.allowed_files"
+    },
+    "acceptance_measurable": {
+      "status": "MET",
+      "evidence": "every criterion has a command"
+    },
+    "mandatory_tests_defined": {
+      "status": "MET",
+      "evidence": "mandatory_tests lists the commands"
+    },
+    "dependencies_satisfied": {
+      "status": "MET",
+      "evidence": "depends_on is empty"
+    },
+    "oracle_defined": {
+      "status": "MET",
+      "evidence": "a word is a whitespace-separated token with at least one letter or digit"
+    }
+  },
+  "problem": {
+    "description": "Tokens made only of punctuation are counted as words.",
+    "evidence": [
+      "textstats.py: word_count returns len(text.split())",
+      "printf 'hello - world' | python3 textstats.py -> 3"
+    ],
+    "current_behavior": "word_count('hello - world') == 3",
+    "desired_behavior": "word_count('hello - world') == 2"
+  },
+  "scope": {
+    "allowed_files": [
+      "textstats.py",
+      "tests/test_textstats.py"
+    ],
+    "read_only_files": [
+      "RULES.md",
+      "INVARIANTS.md"
+    ],
+    "forbidden_paths": [
+      ".github/**",
+      "docs/"
+    ]
+  },
+  "affected_invariants": [
+    "INV-001"
+  ],
+  "invariants_justification": "the output stays one integer line; only the counted value changes",
+  "required_changes": [
+    "count only tokens that contain at least one letter or digit",
+    "add a regression test"
+  ],
+  "non_goals": [
+    "no change to the command line interface",
+    "no tokenisation beyond whitespace"
+  ],
+  "acceptance_criteria": [
+    {
+      "id": "AC1",
+      "statement": "punctuation-only tokens are not words",
+      "check": "python3 -m unittest tests.test_textstats"
+    },
+    {
+      "id": "AC2",
+      "statement": "the CLI prints 2 for 'hello - world'",
+      "check": "test \"$(printf 'hello - world' | python3 textstats.py)\" = 2"
+    },
+    {
+      "id": "AC3",
+      "statement": "existing behaviour preserved",
+      "check": "python3 -m unittest -q"
+    }
+  ],
+  "mandatory_tests": [
+    "python3 -m unittest -q"
+  ],
+  "adversarial_cases": [
+    "'-- --' counts 0",
+    "'a-b' counts 1",
+    "'...hello' counts 1",
+    "unicode letters 'a\u00f1o' count 1"
+  ],
+  "regression_requirements": [
+    "all existing tests pass"
+  ],
+  "bugfix": {
+    "reproduction": "printf 'hello - world' | python3 textstats.py (prints 3 before the fix)",
+    "regression_test": "tests/test_textstats.py::WordCount::test_punctuation_only_tokens"
+  },
+  "complexity_budget": {
+    "max_files_changed": 2,
+    "max_new_dependencies": 0,
+    "max_new_cli_flags": 0,
+    "max_new_config_fields": 0,
+    "max_net_loc": 30
+  },
+  "resource_limits": {
+    "wall_clock_s": 1800,
+    "solver_seconds": 0,
+    "max_cycles": 3
+  },
+  "stop_conditions": [
+    "stop if the fix requires changing the command line interface"
+  ],
+  "deliverables": [
+    "implementation_report",
+    "verification_report",
+    "commit"
+  ],
+  "recovery": {
+    "on_interruption": "branch task/TS1-T01-*: re-run from the branch head; nothing irreversible",
+    "rollback": "revert the merge commit through a ROLLBACK task"
+  },
+  "mechanical_checks": []
+}
