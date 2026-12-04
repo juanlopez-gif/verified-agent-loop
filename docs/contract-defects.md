@@ -23,6 +23,7 @@ Rules for this file:
 | D6 | Finished, correct work is discarded with the aborted task and must be redone under the new id | C3 | Let a redesigned task adopt the aborted task's branch when the scope is identical | Open |
 | D7 | Nobody tests the contract before the Implementer starts | C1, C2, C3, C4 | Optional "contract dry run" step: the controller runs every check once before cycle 1 and records which already pass, fail, or cannot run | Open |
 | D8 | The complexity budget is written without knowing how the controller measures it (merge-base of `main` and the branch, so an adopted merge counts in full) | C4 | Show the measurement rule in the contract template and Decider text; at readiness, warn when a budget of 0 meets a task whose goal is to bring existing commits in | Open |
+| D9 | The contract forbids a file that the controller or the role text requires from another role (health report, changelog) | C5 | Health report owned by the gate's Documenter; retry reason passed to the Documenter. Still open: reject at readiness a contract whose `forbidden_paths` cover a controller-required file | Partly done in 1.3.1 |
 
 ## Cases
 
@@ -65,3 +66,15 @@ Rules for this file:
 - Note: the first cycle was rejected by the controller's own budget check, not by the Implementer; with
   1.3.0 the Implementer could have reported the defect in cycle 2 instead of repeating it in cycle 3.
 - Running total for this merge: four contracts (C2, C3, C4 and the one that passed) for one piece of work.
+
+### C5 — phase gate (2026-12-04)
+- Task: `P11-GATE` (OPERATIONS / CRITICAL). Result: implementation verified PASS, then the documentation
+  commit was refused and the controller asked the user. Not aborted.
+- Defect (D9): to keep the Implementer away, the contract listed `docs/phase_reports/**` and
+  `CHANGELOG.md` under `forbidden_paths`. The controller requires the health report in that folder from
+  the gate's Documenter, and the Documenter role text asks for a changelog entry, so no documentation
+  commit could pass.
+- Second problem, in the framework: a retried Documenter got the same prompt with no reason, so it would
+  have repeated the same commit for ever.
+- Resolution: framework 1.3.1 (health report owned by the gate's Documenter; rejection reason passed on).
+  The changelog stays forbidden for this task, as the contract says.

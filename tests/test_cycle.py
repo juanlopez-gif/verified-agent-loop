@@ -406,6 +406,43 @@ class Revision103(unittest.TestCase):
         self.assertEqual(e.state("P1-T01")["status"], "DONE", out)
         self.assertIn("docs/BACKLOG.md", e.git("ls-tree", "-r", "--name-only", "main"))
 
+    def test_gate_health_report_cannot_be_forbidden_to_the_documenter(self):
+        """1.3.1: the controller requires the health report from the documenter of a phase gate, so a gate
+        contract that lists its folder under forbidden_paths must not make the gate impossible."""
+        e = Env()
+        gate = {"gate": True, "contract": {**GATE["contract"], "scope": {
+            "allowed_files": ["docs/gate.md"], "forbidden_paths": ["docs/phase_reports/**"]}}}
+        e.scenario(decider=[{}, gate])
+        rc, out = e.run("run", "--max-tasks", "2")
+        self.assertEqual(e.state("P1-GATE")["status"], "DONE", out)
+        self.assertIn("docs/phase_reports/P1_HEALTH.md", e.git("ls-tree", "-r", "--name-only", "main"))
+
+    def test_health_report_path_is_still_forbidden_outside_a_gate(self):
+        e = Env()
+        e.scenario(decider=[{"contract": {"scope": {"forbidden_paths": ["docs/phase_reports/**"]}}}],
+                   documenter=[{"files": {"docs/phase_reports/P1_HEALTH.md": "not a gate\n"}}])
+        rc, out = e.run("run", "--max-tasks", "1")
+        self.assertNotEqual(e.state("P1-T01")["status"], "DONE", out)
+        self.assertIn("outside the contract", out)
+
+    def test_retried_documenter_is_told_why_its_commit_was_refused(self):
+        """1.3.1: after a refused documentation commit the next documenter session gets the reason, and one
+        more commit that undoes the refused file is accepted (the net change of the branch is what counts)."""
+        e = Env()
+        e.scenario(decider=[{"contract": {"scope": {"forbidden_paths": ["CHANGELOG.md"]}}}],
+                   documenter=[{}, {"drop": ["CHANGELOG.md"], "files": {"docs/notes.md": "ok\n"}}])
+        rc, out = e.run("run", "--max-tasks", "1")
+        st = e.state("P1-T01")
+        self.assertEqual(st["status"], "VERIFIED", out)
+        self.assertIn("CHANGELOG.md", st["doc_reject"])
+        (e.tmp / "state" / "control" / "ANSWER.md").write_text("retry")
+        rc, out = e.run("run", "--max-tasks", "1")
+        self.assertEqual(e.state("P1-T01")["status"], "DONE", out)
+        prompts = (e.tmp / "fake" / "prompts_documenter.log").read_text().split("=====")
+        self.assertNotIn("PREVIOUS-REJECTION: ", prompts[0])
+        self.assertIn("PREVIOUS-REJECTION: the documentation commit brings content outside the contract", prompts[1])
+        self.assertNotIn("CHANGELOG.md", e.git("ls-tree", "-r", "--name-only", "main"))
+
     def test_R3_documenter_code_inside_scope_is_measured_and_reverified(self):
         e = Env()
         e.scenario(decider=[{}, GATE], documenter=[{"files": {"orders.py": "def parse(q):\n    return 1\n"}}, {}])

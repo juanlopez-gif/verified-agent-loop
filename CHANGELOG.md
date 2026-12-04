@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.3.1 — a phase gate cannot be made impossible by its own contract
+
+- Fix: a gate contract that listed the health-report folder under `forbidden_paths` could never close:
+  the controller requires that report from the gate's Documenter and then rejected it as out of scope.
+  The health report of the phase is now the Documenter's own in a gate task, like the findings file.
+  Outside a gate the path still obeys `forbidden_paths`.
+- New: when a documentation commit is refused, the next Documenter session receives the reason as
+  `PREVIOUS-REJECTION`. Before, the retry got the same prompt and repeated the same commit.
+- Documenter role text: leave the changelog and state document alone when the contract forbids them.
+- Tests: three regressions in `tests/test_cycle.py`. Case C5 added to `docs/contract-defects.md`.
+
 ## 1.3.0 — a defective contract goes back to the decider at once
 
 - New: the Implementer may return `status: CONTRACT_DEFECT` (with a reason) when the contract cannot be

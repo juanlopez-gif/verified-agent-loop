@@ -60,6 +60,11 @@ Legend: **[Checked]** implemented by the controller and covered by a test in `te
 - At most `max_cycles` (≤ 3) cycles per task; then ABORTED, and the Decision Maker redesigns or splits
   under a new id (a phase gate re-opens with a higher revision) **[Checked]**. Two aborts in a row ask the
   user **[Checked]**.
+- Phase gate: the health report is required by the controller from the gate's Documenter, so a gate
+  contract cannot forbid it to that role (outside a gate the path obeys `forbidden_paths` like any other
+  document) **[Checked]**. A refused documentation commit is reported to the next Documenter session as
+  `PREVIOUS-REJECTION`; one more commit that undoes the refused file is accepted, because the net change
+  of the branch is what is checked **[Checked]**.
 - Contract defect: an Implementer that shows a criterion, check or precondition cannot be met as written
   returns `CONTRACT_DEFECT` with a reason. The task is ABORTED in that cycle (`abort_cause:
   CONTRACT_DEFECT`, report `contract_defect.md`) instead of repeating the same contract, and the next

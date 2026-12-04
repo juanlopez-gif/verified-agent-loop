@@ -389,9 +389,11 @@ class Controller:
         """Documentation = matches doc_globs and NOT code_globs (code classification takes priority)."""
         return C.match_any(path, self.cfg["doc_globs"]) and not C.match_any(path, self.cfg["code_globs"])
 
-    def changes(self, repo, base: str, head: str, c: dict, doc_exempt: bool = False) -> dict:
+    def changes(self, repo, base: str, head: str, c: dict, doc_exempt: bool = False, doc_owned: tuple = ()) -> dict:
         """Files, net LOC and budget measurements of base..head; drift NONE or UNAUTHORIZED. With doc_exempt
-        (content left by the documenter) documentation files are authorised by the role and not counted."""
+        (content left by the documenter) documentation files are authorised by the role and not counted.
+        doc_owned: documents the controller itself requires from the documenter of this task (the health
+        report of a phase gate); like the findings file they cannot be forbidden to the documenter."""
         _, names = git(repo, "diff", "--name-only", f"{base}..{head}")
         all_files = [f for f in names.splitlines() if f]
         files = [f for f in all_files if not (doc_exempt and self.is_doc(f))]
@@ -418,10 +420,10 @@ class Controller:
         # documenter always may (its role requires it), even when a contract lists it under forbidden_paths
         # to keep the implementer away. It must still be genuine documentation.
         findings = self.cfg["findings_file"]
-        doc_findings = doc_exempt and self.is_doc(findings)
+        own = {f for f in (findings, *doc_owned) if doc_exempt and self.is_doc(f)}
         bad = [f for f in all_files
-               if (f == findings and not doc_findings)
-               or (f != findings and C.match_any(f, sc["forbidden_paths"]))
+               if (f == findings and f not in own)
+               or (f != findings and f not in own and C.match_any(f, sc["forbidden_paths"]))
                or (f in files and not C.match_any(f, sc["allowed_files"]))]
         b, over = c["complexity_budget"], []
         meas = {"max_files_changed": len(files), "max_net_loc": net, "max_new_dependencies": deps,
@@ -667,6 +669,8 @@ class Controller:
                 write_json(tdir / "phase_metrics.json", self.phase_metrics(phase["id"]))
                 h.update({"PHASE-GATE": phase["id"], "PHASE-METRICS": tdir / "phase_metrics.json",
                           "HEALTH-REPORT": self.cfg["health_report_path"].format(phase=phase["id"])})
+            if st.get("doc_reject"):   # a retried documenter is told why its previous commit was refused
+                h["PREVIOUS-REJECTION"] = st["doc_reject"]
             st["status"] = "DOCUMENTING"
             self.save(st)
             doc = self.role_session(st, "documenter", self.model_for("documenter", c), self.prompt("documenter", h, [
@@ -679,10 +683,11 @@ class Controller:
             elif not err and repo and is_gate:
                 err = "a phase gate must commit its health report"
             if err:
-                st["status"] = "VERIFIED"
+                st["status"], st["doc_reject"] = "VERIFIED", " ".join(str(err).split())[:1500]
                 self.save(st)
                 self.ask(f"{tid}: documentation not accepted: {err}")
                 return "RETRY"
+            st["doc_reject"] = None
             st["doc"] = {k: doc[k] for k in ("branch", "doc_commit", "report_path")}
             st["status"] = "INTEGRATING"
             self.save(st)
@@ -728,7 +733,8 @@ class Controller:
             _, impl_names = git(repo, "diff", "--name-only", f"{mb}..{st['verified_commit']}")
             if self.cfg["findings_file"] in impl_names.splitlines():
                 return f"the verified implementation touches the findings file {self.cfg['findings_file']}"
-        fin = self.changes(repo, mb, doc["doc_commit"], c, doc_exempt=True)
+        owned = (self.cfg["health_report_path"].format(phase=phase["id"]),) if is_gate else ()
+        fin = self.changes(repo, mb, doc["doc_commit"], c, doc_exempt=True, doc_owned=owned)
         st["changes"] = {k: fin[k] for k in ("files", "net_loc", "measured", "drift")}
         if fin["out_of_scope"] or fin["over_budget"]:
             return (f"the documentation commit brings content outside the contract: out of scope {fin['out_of_scope']}, "

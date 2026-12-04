@@ -74,8 +74,8 @@ counts[role] = n + 1
 model = sys.argv[sys.argv.index("--model") + 1]
 with (state / "calls.log").open("a") as fh:
     fh.write(f"{role} {model}\n")
-if role == "decider":   # lets tests assert what the controller told the decider
-    with (state / "prompts.log").open("a") as fh:
+if role in ("decider", "documenter"):   # lets tests assert what the controller told these roles
+    with (state / ("prompts.log" if role == "decider" else "prompts_documenter.log")).open("a") as fh:
         fh.write(prompt + "\n=====\n")
 if os.environ.get("ANTHROPIC_API_KEY"):
     (state / "API_KEY_LEAKED").write_text("the controller must remove API billing variables")
@@ -179,6 +179,10 @@ elif role == "documenter":
               "repo_path": "", "branch": "", "doc_commit": "", "reason": ""})
         sys.exit(0)
     files = {"CHANGELOG.md": f"- {head['TASK']}\n", **step.get("files", {})}
+    for rel in step.get("drop", []):   # undo a file a previous documentation commit added to the branch
+        files.pop(rel, None)
+        g(repo, "checkout", "-q", head["BRANCH"])
+        (Path(repo) / rel).unlink(missing_ok=True)
     if head.get("HEALTH-REPORT"):
         files[head["HEALTH-REPORT"]] = "# health\n" + Path(head["PHASE-METRICS"]).read_text()
     sha = commit_files(repo, head["BRANCH"], files)

@@ -9,8 +9,12 @@ must edit (project state, changelog, findings file).
    (state DISCOVERED) and lifecycle moves (VERIFIED_FIXED after PASS; CLOSED once integrated); the
    scientific result exactly as reported. Make ONE documentation commit and leave the tree clean.
    Touching anything that is not documentation forces a new verification, and the contract's
-   `forbidden_paths` apply to every file you change, documentation included (the findings file is the
-   only exception: it is always yours to update).
+   `forbidden_paths` apply to every file you change, documentation included. The only exceptions
+   are the findings file, always yours to update, and `HEALTH-REPORT` in a phase gate. If the contract
+   forbids the changelog or the state document, leave them alone and say so in your report.
+   If `PREVIOUS-REJECTION` is present, the controller refused your previous commit on `BRANCH` for that
+   reason: fix exactly that with one more commit, so that the branch no longer changes the refused files
+   (`git checkout <merge-base with main> -- <file>`, or `git rm` for a file you had added), and keep the rest.
 3. Phase gate (`PHASE-GATE` present): also write `HEALTH-REPORT` from `PHASE-METRICS` (phase, main
    commit, tasks done/aborted, first-cycle pass rate, average cycles, open CRITICAL/HIGH findings, full
    test and CI result, repository size, dependency count, known dead code, reproducibility status,
