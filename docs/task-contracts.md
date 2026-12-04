@@ -32,6 +32,12 @@ Unknown `contract_schema_version` values are rejected **[Checked]**. Required fi
 | `stop_conditions`, `deliverables` | lists |
 | `recovery` | `on_interruption`, `rollback` |
 | `preconditions` (optional) | `[{cmd, expect_exit}]` run by the controller before every implementer launch |
+| `mechanical_checks` | `[{cmd, expect_exit}]` run by the controller with `/bin/sh` from a clean worktree: once on the base state before the implementer starts (dry run) and again on the verified commit. Required for OPERATIONS; for BUGFIX and FEATURE at least one must fail on the base state (configurable) |
+| `adopt_from` (optional) | id of an ABORTED task whose last commit this task continues from |
+
+Validate a contract exactly as the controller will, before returning it:
+`python3 verified_agent_loop/checks.py --config <project.json> <contract.json> [--dry-run]`.
+See [verification.md](verification.md#the-contract-is-tested-before-the-implementer-starts).
 
 ## Task types and their extra fields **[Checked]**
 

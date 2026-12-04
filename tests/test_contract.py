@@ -53,7 +53,7 @@ class Contract(unittest.TestCase):
         self.assertTrue(any("vague" in e for e in errs(acceptance_criteria=ac)))
 
     def test_operations_cannot_change_code_and_needs_mechanical_checks(self):
-        e = errs(task_type="OPERATIONS")
+        e = errs(task_type="OPERATIONS", mechanical_checks=[])
         self.assertTrue(any("mechanical_checks" in x for x in e))
         self.assertTrue(any("cannot change code" in x for x in e))
 

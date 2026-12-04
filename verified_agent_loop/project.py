@@ -88,6 +88,10 @@ DEFAULTS = {
                           "python_scripts": []},
     "backup": {"enabled": False},
     "required_preconditions": [],
+    "documenter_owned_docs": [],
+    "dry_run": {"enabled": True, "timeout_s": 900, "skip_task_types": [],
+                "require_failing_check_for": ["BUGFIX", "FEATURE"]},
+    "post_merge_check": {"cmd": None, "red_exit": 1, "timeout_s": 3600},
     "min_free_gb": 5,
     "provider": {"kind": "claude", "executable": "claude", "decider_model": "opus", "redesign_model": "opus",
                  "models": {"implementer": {"routine": "sonnet", "hard": "opus", "critical": "opus"},
@@ -132,6 +136,8 @@ def load_config(path: str) -> dict:
         if not all(isinstance(pc.get(k), str) and pc[k] for k in ("task_regex", "cmd", "why")):
             raise SystemExit("config: required_preconditions entries need task_regex, cmd and why")
         pc["cmd"] = pc["cmd"].replace("{profile}", str(prof))
+    if cfg["post_merge_check"].get("cmd"):
+        cfg["post_merge_check"]["cmd"] = cfg["post_merge_check"]["cmd"].replace("{profile}", str(prof)).replace("{core}", str(HERE))
     return cfg
 
 

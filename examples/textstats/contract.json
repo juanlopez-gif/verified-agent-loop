@@ -134,5 +134,7 @@
     "on_interruption": "branch task/TS1-T01-*: re-run from the branch head; nothing irreversible",
     "rollback": "revert the merge commit through a ROLLBACK task"
   },
-  "mechanical_checks": []
+  "mechanical_checks": [
+    {"cmd": "test \"$(printf 'hello - world' | python3 textstats.py)\" = 2", "expect_exit": 0}
+  ]
 }

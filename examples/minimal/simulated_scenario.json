@@ -26,6 +26,12 @@
     "affected_invariants": [
      "INV-001",
      "INV-002"
+    ],
+    "mechanical_checks": [
+     {
+      "cmd": "python3 calc.py 2 3 | grep -qx 5",
+      "expect_exit": 0
+     }
     ]
    }
   },

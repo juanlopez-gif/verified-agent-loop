@@ -127,6 +127,8 @@ one blocks the controller); there is no automatic fallback to any other provider
 |---|---|
 | `verified_agent_loop/loop.py` | controller: `preflight`, `run`, `status` (≤ 1000 lines) |
 | `verified_agent_loop/contract.py` | validation of contracts, reports and generated plans |
+| `verified_agent_loop/checks.py` | the contract tested before work starts: lint, dry run, adoption, scope/budget measurement, post-merge check; also a command for the Decision Maker |
+| `verified_agent_loop/ci_github.py` | optional post-merge check that waits for the GitHub Actions runs of a commit |
 | `verified_agent_loop/project.py` | configuration, project view, lock, authentication check, foreign-process detection, preflight |
 | `verified_agent_loop/backup_ssh.py` | optional additive SSH backup verified by reading back (no delete command) |
 | `verified_agent_loop/roles/*.md` | the four role instructions (role ids `decider`, `implementer`, `verifier`, `documenter`) |

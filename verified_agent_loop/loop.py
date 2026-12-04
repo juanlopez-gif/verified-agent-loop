@@ -34,6 +34,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import checks as K  # noqa: E402
 import contract as C  # noqa: E402
 from project import (Lock, NeedUser, Project, Stop, auth_check, foreign_processes, git, load_config,  # noqa: E402
                      now, preflight_checks, read_json, run, session_context, sha256_bytes, write_json)
@@ -264,6 +265,12 @@ class Controller:
                      "interrupted": 0, "failures": [], "history": prev.get("history", []), "started": time.time(),
                      "tokens_in": 0, "tokens_out": 0, "cost": 0.0, "models": {}}
             reasons = self._ready(c, phase, last)
+            if not reasons:   # the contract is tested before any implementer session (docs/verification.md)
+                more, start = K.adoption(self.cfg, self.pj, c)
+                reasons = K.lint(c) + more
+                fresh["adopt_commit"] = start
+                (self.pj.tasks / tid).mkdir(parents=True, exist_ok=True)
+                reasons = reasons or K.dry_run(self.cfg, self.pj, c, self.pj.tasks / tid, start)
             if reasons:
                 if prev.get("status") not in ("ABORTED", "DONE"):   # never overwrite a terminal state
                     st = prev or fresh
@@ -278,6 +285,7 @@ class Controller:
                 st = fresh
             else:
                 st = prev or fresh
+            st["adopt_commit"] = fresh.get("adopt_commit", "")
             raw = Path(c["_path"]).read_bytes()
             st.update(status="READY", contract_sha256=sha256_bytes(raw), revision=c["revision"], phase=phase["id"],
                       task_type=c["task_type"], risk_level=c["risk_level"], complexity=c["complexity"])
@@ -304,8 +312,12 @@ class Controller:
         table = "\n".join(f"  {d.name}: {self.tstate(d.name).get('status')} attempts={self.tstate(d.name).get('impl_attempts', 0)}"
                           for d in sorted(self.pj.tasks.iterdir())) if self.pj.tasks.exists() else "  (none)"
         header = {"PHASE": phase["id"], "PHASE-GATE-TASK": phase["gate_task"], "LAST-PHASE": last,
-                  "CONTRACT-DIR": self.pj.tasks / "<task_id>", "REPO": repo or "(none yet)"}
-        extra = f"TASK STATUS (controller):\n{table}\n"
+                  "CONTRACT-DIR": self.pj.tasks / "<task_id>", "REPO": repo or "(none yet)",
+                  "VALIDATE-CMD": f"{sys.executable} {HERE / 'checks.py'} --config {self.cfg['_path']} <contract.json> [--dry-run]"}
+        extra = f"TASK STATUS (controller):\n{table}\n{K.form_summary()}"
+        if (ctl / "MAIN_RED.md").exists():
+            extra += (f"MAIN IS RED: the post-merge check of the last merge failed (details: {ctl / 'MAIN_RED.md'}). "
+                      "The next task must repair main; no other work and no phase gate until it is green.\n")
         if reasons:
             extra += "Your previous contract was NOT_READY. Fix exactly these points:\n- " + "\n- ".join(reasons) + "\n"
         if redesign:
@@ -361,6 +373,8 @@ class Controller:
         r = C.readiness_gate(c, done_tasks=done, dependency_overrides=overrides)
         if c["task_id"] == phase["gate_task"]:
             r += C.gate_coverage(c, self.pj.plan(), phase["id"], last)
+            if (self.pj.ctl / "MAIN_RED.md").exists():
+                r.append("main is red (control/MAIN_RED.md): a phase gate cannot open until the post-merge check passes")
         if c["risk_level"] in ("HIGH", "CRITICAL") and c["scope"]["allowed_files"] and not cfg.get("full_test_command"):
             r.append("HIGH/CRITICAL task that changes files but the project has no full_test_command (fail closed)")
         if self.pj.repo() is None and c["task_type"] != "OPERATIONS":
@@ -390,49 +404,8 @@ class Controller:
         return C.match_any(path, self.cfg["doc_globs"]) and not C.match_any(path, self.cfg["code_globs"])
 
     def changes(self, repo, base: str, head: str, c: dict, doc_exempt: bool = False, doc_owned: tuple = ()) -> dict:
-        """Files, net LOC and budget measurements of base..head; drift NONE or UNAUTHORIZED. With doc_exempt
-        (content left by the documenter) documentation files are authorised by the role and not counted.
-        doc_owned: documents the controller itself requires from the documenter of this task (the health
-        report of a phase gate); like the findings file they cannot be forbidden to the documenter."""
-        _, names = git(repo, "diff", "--name-only", f"{base}..{head}")
-        all_files = [f for f in names.splitlines() if f]
-        files = [f for f in all_files if not (doc_exempt and self.is_doc(f))]
-        _, num = git(repo, "diff", "--numstat", f"{base}..{head}")
-        net = sum(int(a) - int(d) for a, d, path in (ln.split("\t", 2) for ln in num.splitlines())
-                  if a != "-" and path in files)
-        _, patch = git(repo, "diff", "-U0", f"{base}..{head}")
-        added, cur = {}, None
-        for ln in patch.splitlines():
-            if ln.startswith("+++ b/"):
-                cur = ln[6:]
-            elif ln.startswith("+") and not ln.startswith("+++") and cur in files:
-                added.setdefault(cur, []).append(ln[1:])
-        deps = sum(1 for f in self.cfg["dependency_files"] for ln in added.get(f, [])
-                   if ln.strip() and not ln.strip().startswith("#"))
-        rx = self.cfg.get("cli_flag_regex")
-        flags = sum(1 for f, ls in added.items() for ln in ls if rx and re.search(rx, ln))
-        crx = self.cfg.get("config_field_regex")
-        cfields = sum(1 for f, ls in added.items() for ln in ls if crx and re.search(crx, ln)) if crx else None
-        sc = c["scope"]
-        # Prohibitions apply to every changed file, documentation included; the doc exemption only waives
-        # allowed_files and the budget for genuine documentation (never for code).
-        # The findings file has its own rule and no other: nobody but the documenter may touch it, and the
-        # documenter always may (its role requires it), even when a contract lists it under forbidden_paths
-        # to keep the implementer away. It must still be genuine documentation.
-        findings = self.cfg["findings_file"]
-        own = {f for f in (findings, *doc_owned) if doc_exempt and self.is_doc(f)}
-        bad = [f for f in all_files
-               if (f == findings and f not in own)
-               or (f != findings and f not in own and C.match_any(f, sc["forbidden_paths"]))
-               or (f in files and not C.match_any(f, sc["allowed_files"]))]
-        b, over = c["complexity_budget"], []
-        meas = {"max_files_changed": len(files), "max_net_loc": net, "max_new_dependencies": deps,
-                "max_new_cli_flags": flags if rx else None, "max_new_config_fields": cfields}
-        for k, val in meas.items():
-            if val is not None and val > b[k]:
-                over.append(f"{k}: {val} > {b[k]}")
-        return {"files": all_files, "net_loc": net, "measured": meas, "drift": "UNAUTHORIZED" if bad else "NONE",
-                "out_of_scope": bad, "over_budget": over}
+        """Scope and budget measurement of base..head (see checks.measure)."""
+        return K.measure(self.cfg, repo, base, head, c, doc_exempt, doc_owned)
 
     def check_impl(self, st: dict, im: dict, c: dict) -> str | None:
         repo = Path(im["repo_path"]) if im["repo_path"] else None
@@ -500,7 +473,8 @@ class Controller:
     def header(self, st: dict, c: dict) -> dict:
         return {"TASK": st["task_id"], "TASK-TYPE": c["task_type"], "RISK": c["risk_level"],
                 "CONTRACT": st["contract_file"], "CONTRACT-SHA256": st["contract_sha256"],
-                "REPO": self.pj.repo() or "(none)", "OPS-JOURNAL": self.pj.tasks / st["task_id"] / "ops.jsonl"}
+                "REPO": self.pj.repo() or "(none)", "OPS-JOURNAL": self.pj.tasks / st["task_id"] / "ops.jsonl",
+                "DRY-RUN": self.pj.tasks / st["task_id"] / "dry_run.json", "ADOPT-COMMIT": st.get("adopt_commit") or "(none)"}
 
     def run_task(self, st: dict, phase: dict) -> str:
         """Task lifecycle: READY -> IMPLEMENTING -> VERIFYING -> VERIFIED -> DOCUMENTING -> INTEGRATING ->
@@ -547,6 +521,8 @@ class Controller:
             im = self.role_session(st, "implementer", self.model_for("implementer", c),
                                    self.prompt("implementer", h, [f"Contract: {st['contract_file']}"]))
             st["impl_attempts"] = n
+            if im.get("commit"):   # kept after an abort so that a redesigned task can adopt the work (adopt_from)
+                st["last_commit"] = {"branch": im.get("branch", ""), "commit": im["commit"]}
             if not im.get("_error") and im["status"] == "CONTRACT_DEFECT" and im["reason"].strip():
                 # The contract itself cannot be met as written: repeating the cycle with the same contract
                 # cannot help, so the task goes straight back to the decider for redesign.
@@ -733,7 +709,8 @@ class Controller:
             _, impl_names = git(repo, "diff", "--name-only", f"{mb}..{st['verified_commit']}")
             if self.cfg["findings_file"] in impl_names.splitlines():
                 return f"the verified implementation touches the findings file {self.cfg['findings_file']}"
-        owned = (self.cfg["health_report_path"].format(phase=phase["id"]),) if is_gate else ()
+        owned = tuple(self.cfg["documenter_owned_docs"]) + (
+            (self.cfg["health_report_path"].format(phase=phase["id"]),) if is_gate else ())
         fin = self.changes(repo, mb, doc["doc_commit"], c, doc_exempt=True, doc_owned=owned)
         st["changes"] = {k: fin[k] for k in ("files", "net_loc", "measured", "drift")}
         if fin["out_of_scope"] or fin["over_budget"]:
@@ -944,6 +921,10 @@ class Controller:
                 if tid:
                     self.log(f"resuming {tid} at stage {st['status']} (attempts {st['impl_attempts']})")
                 result = self.run_task(st, phase)
+                if result == "DONE":
+                    pm, det = K.post_merge(self.cfg, self.pj, st["task_id"], st.get("merge_sha") or "")
+                    if pm in ("RED", "UNKNOWN"):
+                        self.log(f"{st['task_id']}: post-merge check {pm} — {det[:300]}")
                 aborts = aborts + 1 if result == "ABORTED" else 0 if result == "DONE" else aborts
                 if aborts >= 2:
                     self.ask(f"Two tasks aborted in a row (last {st['task_id']}; reports in {self.pj.tasks / st['task_id']}). "

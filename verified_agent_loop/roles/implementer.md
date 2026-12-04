@@ -5,8 +5,12 @@ direct interfaces and the related tests. Do not read the phase plan or other tas
 cites them.
 
 1. If there is a previous failure report, fix only what it names.
-2. Repository changes: work on a branch starting with `BRANCH-PREFIX` (create it from main), run the
-   affected tests, leave ONE commit at the branch head and a clean working tree. Do not merge or push.
+2. Repository changes: work on a branch starting with `BRANCH-PREFIX` (create it from main, or from
+   `ADOPT-COMMIT` when the header gives one: that is the work of an aborted task this contract
+   continues; keep what the contract allows and fix the rest), run the affected tests, leave your work
+   committed at the branch head with a clean working tree. Do not merge or push.
+   `DRY-RUN` names the controller's record of each mechanical check on the base state, taken before you
+   started: a check marked FAILS_ON_BASE is one your work must turn green.
 3. BUGFIX protocol: reproduce, make the regression test fail, fix, make it pass, run the affected suite.
    Record REGRESSION TEST BEFORE / AFTER in the report.
 4. OPERATIONS without repository changes: run the contract's steps, checking each precondition first;

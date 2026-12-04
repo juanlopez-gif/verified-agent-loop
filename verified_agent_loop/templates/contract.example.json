@@ -61,5 +61,7 @@
     "on_interruption": "branch task/P1-T01-*: re-run from the branch head; nothing irreversible",
     "rollback": "revert the merge commit through a ROLLBACK task"
   },
-  "mechanical_checks": []
+  "mechanical_checks": [
+    {"cmd": "python3 -m unittest tests.test_orders", "expect_exit": 0}
+  ]
 }

@@ -34,6 +34,9 @@ Legend: **[Checked]** implemented by the controller and covered by a test in `te
   - the findings file has its own rule: only the Documenter may change it (new findings and lifecycle
     moves), and it always may, even if the contract lists that file under `forbidden_paths`; a verified
     implementation that touches it is rejected;
+  - the same exemption covers the health report of a phase gate and the documents the project lists in
+    `documenter_owned_docs` (for example the changelog): a contract may forbid them to keep the
+    Implementer away, and the Documenter may still write them;
   - a file is documentation only if it matches `doc_globs` **and does not** match `code_globs` — code
     classification wins (so `docs/tool.py` is code when `code_globs` contains `**/*.py`);
   - only genuine documentation is exempt from `allowed_files` and from the budget;
@@ -47,11 +50,59 @@ Legend: **[Checked]** implemented by the controller and covered by a test in `te
 - Contract `preconditions` before every Implementer launch; a failure means no Implementer session
   **[Checked]**. Project `required_preconditions` by task id cannot be omitted by the Decision Maker
   **[Checked]**.
-- OPERATIONS `mechanical_checks` **[Checked]**.
+- `mechanical_checks` of any task, after the Verifier's PASS, on the verified commit **[Checked]**
+  (required for OPERATIONS).
 - `full_test_command` for HIGH/CRITICAL tasks on the verified commit (temporary worktree) **[Checked]**.
 - `integration_check_command` (or the full test) on the **merged** tree when `main` has commits the
   verified head lacks, or for HIGH/CRITICAL non-documentation changes; without a command in the first
   case the integration fails closed **[Checked]**.
+
+## The contract is tested before the Implementer starts
+
+A contract that cannot be met as written used to be discovered by the Implementer, after the work. Since
+1.4.0 the controller tests it first; every rejection below is a NOT_READY that goes back to the Decision
+Maker and costs no implementation attempt. The case log behind each rule is
+[contract-defects.md](contract-defects.md).
+
+- Static lint of `preconditions` and `mechanical_checks` **[Checked]**: a command that `/bin/sh` cannot
+  parse, or whose exit status is forced by its ending (`|| true`, `; exit 0`, `|| :`), is rejected.
+- A path listed in `allowed_files` and also covered by `forbidden_paths` is rejected **[Checked]**.
+- Dry run **[Checked]**: every mechanical check is run once on the base state (a clean temporary worktree
+  of `main`, or of the adopted commit) and recorded in `tasks/<id>/dry_run.json` with its exit code and one
+  of `FAILS_ON_BASE`, `PASSES_ALREADY`, `CANNOT_RUN`, `TIMEOUT`. `CANNOT_RUN` (exit 126, or a command that
+  is not installed) is rejected. A script that does not exist yet is not: the task may create it.
+- For the task types in `dry_run.require_failing_check_for` (default `BUGFIX`, `FEATURE`) at least one
+  mechanical check must fail on the base state **[Checked]**. If all of them already pass, no check tells a
+  finished task from an unstarted one. `dry_run.skip_task_types`, `dry_run.timeout_s` and
+  `dry_run.enabled` tune it per project.
+- `adopt_from` **[Checked]**: a redesigned task may continue from the last commit of an ABORTED task
+  instead of redoing its work. The controller checks that the task and commit exist, measures the adopted
+  commit against the new scope and budget, and rejects the contract if it already breaks them. The budget
+  is measured from the merge-base of `main` and the task branch, so adopted commits count in full.
+- The Decision Maker receives the enforced form (closed lists and field shapes, generated from the
+  validator's constants) in every prompt, and a command that applies the same validation:
+  `python3 checks.py --config <project.json> <contract.json> [--dry-run]` **[Checked]** (the command
+  exists and agrees with the controller) / **[Instructed]** (that the Decision Maker runs it).
+- Not covered **[Limitation]**: `acceptance_criteria[].check` is free text for the Verifier and is not
+  executed by the controller; only `mechanical_checks` are. A criterion that needs something the contract
+  forbids in prose (a non-goal), or an exact comparison that includes a file the task writes afterwards,
+  is caught by the Decision Maker's own review **[Instructed]** or, failing that, by the Implementer's
+  `CONTRACT_DEFECT` in the first cycle.
+
+## Post-merge check
+
+`post_merge_check: {cmd, red_exit, timeout_s}` (optional) runs after every task is merged and published,
+from the repository, with `VAL_MERGE_SHA` and `VAL_TASK` in the environment **[Checked]**. It exists
+because a local gate can pass in an environment that a clean install does not reproduce.
+
+- Exit 0: main is green; `control/MAIN_RED.md` is removed.
+- Exit `red_exit` (default 1): `control/MAIN_RED.md` is written with the task, the commit and the output.
+  While it exists the Decision Maker is told that the next task must repair main, and a phase gate is
+  NOT_READY. The merge itself is not undone.
+- Any other exit: logged as not determined; nothing changes (a network failure must not stop the work).
+- `ci_github.py` is a ready-made command for GitHub Actions: it waits for the runs of the commit and exits
+  0 / 1 / 3 (no run appeared) / 4 (still running, or `gh` failed).
+  Example: `"cmd": "python3 {core}/ci_github.py --timeout-s 2700"`.
 
 ## Cycles, causes, aborts
 

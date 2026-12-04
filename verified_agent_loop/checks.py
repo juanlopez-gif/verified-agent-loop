@@ -1,0 +1,255 @@
+#!/usr/bin/env python3
+"""verified-agent-loop — the contract is tested before the implementer starts.
+
+Everything here answers one question: can this contract be met as written? It holds the static lint of
+the commands a contract carries, the dry run of its mechanical checks on the base state, the rules for
+adopting the branch of an aborted task, the measurement of a change against scope and budget, and the
+post-merge check. The same validation is available to the decider as a command:
+
+    python3 checks.py --config project.json <contract.json> [--dry-run]
+
+Standard library only.
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import contract as C  # noqa: E402
+from project import Project, git, load_config, now, read_json, run, write_json  # noqa: E402
+
+# A command whose exit status is decided by its last words, whatever happened before them.
+FORCED = re.compile(r"(\|\|\s*(true|:|exit\s+0)|;\s*(true|:|exit\s+0))\s*['\")]*\s*$")
+NOT_FOUND = re.compile(r"(?:^|: )([^\s:]+): (?:command )?not found", re.M)
+
+
+def form_summary() -> str:
+    """The closed lists and field shapes the controller enforces, generated from the validator's own
+    constants so that the text given to the decider cannot drift from the code."""
+    return ("CONTRACT FORM (enforced; anything else is NOT_READY):\n"
+            f"- task_type: one of {', '.join(C.TASK_TYPES)}\n"
+            f"- risk_level: one of {', '.join(C.RISK_LEVELS)}\n"
+            f"- complexity: one of {', '.join(C.COMPLEXITIES)} (no other word, e.g. not 'medium')\n"
+            f"- readiness.<key> for {', '.join(C.READINESS_KEYS)}: {{\"status\": \"MET\"|\"NOT_APPLICABLE\", "
+            "\"evidence\": \"<text>\"}\n"
+            "- mechanical_checks and preconditions: a list of objects {\"cmd\": \"<shell command>\", "
+            "\"expect_exit\": <integer>} (never a list of strings); run with /bin/sh from the root of a "
+            "clean worktree of the commit\n"
+            "- acceptance_criteria: a list of {\"id\", \"statement\", \"check\"}\n"
+            f"- complexity_budget: non-negative integers for {', '.join(C.BUDGET_KEYS)}\n"
+            "- resource_limits.max_cycles: 1..3; revision: integer >= 1 (revision_reason when > 1)\n"
+            "- type blocks: BUGFIX bugfix.reproduction + regression_test; REFACTOR behavior_equivalence.method; "
+            "CLEANUP preservation.unique_material_check; PERFORMANCE/SCIENTIFIC protocol.frozen_config/seeds/"
+            "budget/metric (+ hypothesis for SCIENTIFIC); OPERATIONS non-empty mechanical_checks; ROLLBACK "
+            "regression.introduced_by/discovered_by/affected_behavior; CRITICAL critical_controls + preconditions\n"
+            "- adopt_from (optional): the id of an ABORTED task whose branch this task continues\n")
+
+
+# --------------------------------------------------------------------------- static lint
+def commands(c: dict) -> list[tuple[str, dict]]:
+    return [(f"{k}[{i}]", m) for k in ("preconditions", "mechanical_checks")
+            for i, m in enumerate(c.get(k) or []) if isinstance(m, dict) and isinstance(m.get("cmd"), str)]
+
+
+def lint(c: dict) -> list[str]:
+    """Defects that can be seen without running anything."""
+    e = []
+    for label, m in commands(c):
+        rc, out = run(["sh", "-n", "-c", m["cmd"]], timeout=30)
+        if rc:
+            e.append(f"{label} cannot be parsed by /bin/sh, so it would fail whatever the state: {out[:160]}")
+        elif FORCED.search(m["cmd"]):
+            e.append(f"{label} forces its own exit status (ends in `|| true`, `; exit 0` or similar), so it "
+                     "passes whatever the state: remove the forced ending")
+    sc = c.get("scope") or {}
+    both = [a for a in sc.get("allowed_files", []) if C.match_any(a, sc.get("forbidden_paths", []))]
+    if both:
+        e.append(f"scope contradiction: {both} are in allowed_files and also covered by forbidden_paths")
+    return e
+
+
+# --------------------------------------------------------------------------- measurement
+def measure(cfg: dict, repo, base: str, head: str, c: dict, doc_exempt: bool = False, doc_owned: tuple = ()) -> dict:
+    """Files, net LOC and budget measurements of base..head; drift NONE or UNAUTHORIZED. With doc_exempt
+    (content left by the documenter) documentation files are authorised by the role and not counted.
+    doc_owned: documents the documenter of this task must be able to write (the health report of a phase
+    gate, the project's `documenter_owned_docs`); like the findings file, a contract cannot forbid them to
+    the documenter."""
+    def is_doc(path: str) -> bool:   # documentation = doc_globs and NOT code_globs (code takes priority)
+        return C.match_any(path, cfg["doc_globs"]) and not C.match_any(path, cfg["code_globs"])
+    _, names = git(repo, "diff", "--name-only", f"{base}..{head}")
+    all_files = [f for f in names.splitlines() if f]
+    files = [f for f in all_files if not (doc_exempt and is_doc(f))]
+    _, num = git(repo, "diff", "--numstat", f"{base}..{head}")
+    net = sum(int(a) - int(d) for a, d, path in (ln.split("\t", 2) for ln in num.splitlines())
+              if a != "-" and path in files)
+    _, patch = git(repo, "diff", "-U0", f"{base}..{head}")
+    added, cur = {}, None
+    for ln in patch.splitlines():
+        if ln.startswith("+++ b/"):
+            cur = ln[6:]
+        elif ln.startswith("+") and not ln.startswith("+++") and cur in files:
+            added.setdefault(cur, []).append(ln[1:])
+    deps = sum(1 for f in cfg["dependency_files"] for ln in added.get(f, [])
+               if ln.strip() and not ln.strip().startswith("#"))
+    rx = cfg.get("cli_flag_regex")
+    flags = sum(1 for f, ls in added.items() for ln in ls if rx and re.search(rx, ln))
+    crx = cfg.get("config_field_regex")
+    cfields = sum(1 for f, ls in added.items() for ln in ls if crx and re.search(crx, ln)) if crx else None
+    sc = c["scope"]
+    # Prohibitions apply to every changed file, documentation included; the doc exemption only waives
+    # allowed_files and the budget for genuine documentation (never for code).
+    # The findings file has its own rule and no other: nobody but the documenter may touch it, and the
+    # documenter always may (its role requires it), even when a contract lists it under forbidden_paths
+    # to keep the implementer away. It must still be genuine documentation.
+    findings = cfg["findings_file"]
+    own = {f for f in (findings, *doc_owned) if doc_exempt and is_doc(f)}
+    bad = [f for f in all_files
+           if (f == findings and f not in own)
+           or (f != findings and f not in own and C.match_any(f, sc["forbidden_paths"]))
+           or (f in files and not C.match_any(f, sc["allowed_files"]))]
+    b, over = c["complexity_budget"], []
+    meas = {"max_files_changed": len(files), "max_net_loc": net, "max_new_dependencies": deps,
+            "max_new_cli_flags": flags if rx else None, "max_new_config_fields": cfields}
+    for k, val in meas.items():
+        if val is not None and val > b[k]:
+            over.append(f"{k}: {val} > {b[k]}")
+    return {"files": all_files, "net_loc": net, "measured": meas, "drift": "UNAUTHORIZED" if bad else "NONE",
+            "out_of_scope": bad, "over_budget": over}
+
+
+# --------------------------------------------------------------------------- adoption
+def adoption(cfg: dict, pj: Project, c: dict) -> tuple[list[str], str]:
+    """`adopt_from`: a redesigned task continues the branch of an aborted task instead of redoing its work.
+    Returns (NOT_READY reasons, commit to start from). The budget is measured from the merge-base of main
+    and the task branch, so everything adopted counts in full: a contract whose budget or scope the adopted
+    commit already breaks is rejected here, before any implementer session."""
+    src = c.get("adopt_from")
+    if not src:
+        return [], ""
+    if not isinstance(src, str):
+        return ["adopt_from must be the id of an ABORTED task"], ""
+    prev, repo = pj.task_state(src), pj.repo()
+    last = prev.get("last_commit") or {}
+    if prev.get("status") != "ABORTED" or not last.get("commit"):
+        return [f"adopt_from {src!r}: not an ABORTED task with a recorded commit"], ""
+    if not repo or git(repo, "cat-file", "-e", f"{last['commit']}^{{commit}}")[0]:
+        return [f"adopt_from {src}: commit {last['commit'][:12]} no longer exists"], ""
+    ch = measure(cfg, repo, git(repo, "merge-base", "main", last["commit"])[1], last["commit"], c)
+    if ch["out_of_scope"] or ch["over_budget"]:
+        return [f"adopt_from {src}: the adopted commit {last['commit'][:12]} already breaks this contract "
+                f"(out of scope {ch['out_of_scope']}, over budget {ch['over_budget']}). The budget is measured "
+                "from the merge-base of main and the task branch, so adopted commits count in full: size the "
+                f"scope and budget for them (measured now: {ch['measured']})"], ""
+    return [], last["commit"]
+
+
+# --------------------------------------------------------------------------- dry run
+def dry_run(cfg: dict, pj: Project, c: dict, tdir: Path, start: str = "") -> list[str]:
+    """Run every mechanical check once on the base state (a clean temporary worktree of main, or of the
+    adopted commit), before any implementer session. Recorded in <task>/dry_run.json for the implementer.
+    NOT_READY reasons: a check that cannot run at all, and (for the task types configured in
+    dry_run.require_failing_check_for) a contract in which no check tells 'done' from 'not done'."""
+    dr = cfg["dry_run"]
+    checks = [m for m in (c.get("mechanical_checks") or []) if isinstance(m, dict) and m.get("cmd")]
+    if not dr["enabled"] or c["task_type"] in dr["skip_task_types"]:
+        return []
+    need_fail = c["task_type"] in dr["require_failing_check_for"]
+    if not checks:
+        return ([f"{c['task_type']} needs at least one entry in mechanical_checks that fails on the base state "
+                 "and passes when the task is done (the controller runs it before and after)"] if need_fail else [])
+    repo, reasons, rows = pj.repo(), [], []
+    tmp = Path(tempfile.mkdtemp(prefix="val-dry-"))
+    try:
+        cwd = Path.home()
+        if repo:
+            rc, out = git(repo, "worktree", "add", "--detach", str(tmp / "wt"), start or "main")
+            if rc:
+                return [f"dry run: cannot create a worktree of the base state: {out[:200]}"]
+            cwd = tmp / "wt"
+        for i, m in enumerate(checks):
+            rc, out = run(m["cmd"], cwd=cwd, timeout=dr["timeout_s"])
+            want = m.get("expect_exit", 0)
+            miss = NOT_FOUND.search(out) if rc == 127 else None
+            if rc == 124:
+                cls = "TIMEOUT"
+            elif rc == 126 or (miss and "/" not in miss[1] and shutil.which(miss[1]) is None):
+                cls = "CANNOT_RUN"
+                reasons.append(f"mechanical_checks[{i}] cannot run (exit {rc}: {out[-160:]!r}): it would fail "
+                               "whatever the implementation")
+            else:
+                cls = "PASSES_ALREADY" if rc == want else "FAILS_ON_BASE"
+            rows.append({"cmd": m["cmd"], "expect_exit": want, "exit": rc, "class": cls, "output_tail": out[-600:]})
+    finally:
+        if repo:
+            git(repo, "worktree", "remove", "--force", str(tmp / "wt"))
+        shutil.rmtree(tmp, ignore_errors=True)
+    if need_fail and not reasons and not any(r["class"] in ("FAILS_ON_BASE", "TIMEOUT") for r in rows):
+        reasons.append(f"every mechanical check already passes on the base state ({len(rows)} run), so none of "
+                       f"them tells a finished {c['task_type']} from an unstarted one: add a check that fails now "
+                       "and passes when the task is done")
+    write_json(tdir / "dry_run.json", {"at": now(), "base": start or "main", "task_type": c["task_type"],
+                                       "accepted": not reasons, "checks": rows})
+    return reasons
+
+
+# --------------------------------------------------------------------------- post-merge check
+def post_merge(cfg: dict, pj: Project, tid: str, sha: str) -> tuple[str, str]:
+    """Run the project's post-merge check (typically: wait for the hosted CI of the merge commit). Returns
+    (GREEN | RED | UNKNOWN | OFF, detail) and keeps control/MAIN_RED.md in step: written on RED, removed on
+    GREEN, untouched when the result could not be determined."""
+    pm = cfg.get("post_merge_check") or {}
+    if not pm.get("cmd") or not sha:
+        return "OFF", ""
+    rc, out = run(pm["cmd"], cwd=pj.repo(), timeout=pm.get("timeout_s", 3600),
+                  env={**os.environ, "VAL_MERGE_SHA": sha, "VAL_TASK": tid})
+    flag = pj.ctl / "MAIN_RED.md"
+    (pj.tasks / tid / "post_merge.log").write_text(f"$ {pm['cmd']}  (VAL_MERGE_SHA={sha}) -> {rc}\n{out}\n")
+    if rc == 0:
+        flag.unlink(missing_ok=True)
+        return "GREEN", ""
+    if rc != pm.get("red_exit", 1):
+        return "UNKNOWN", f"exit {rc}: {out[-200:]}"
+    pj.ctl.mkdir(parents=True, exist_ok=True)
+    flag.write_text(f"# main is red ({now()})\n\nThe post-merge check failed for the merge of {tid} ({sha}).\n"
+                    f"Command: {pm['cmd']}\nLog: {pj.tasks / tid / 'post_merge.log'}\n\nOutput (tail):\n{out[-1500:]}\n")
+    return "RED", out[-300:]
+
+
+# --------------------------------------------------------------------------- command for the decider
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description="validate a contract exactly as the controller will")
+    ap.add_argument("--config", required=True)
+    ap.add_argument("contract")
+    ap.add_argument("--dry-run", action="store_true", help="also run the mechanical checks on the base state")
+    a = ap.parse_args(argv)
+    cfg = load_config(a.config)
+    pj = Project(cfg)
+    c = read_json(Path(a.contract))
+    errs = C.validate_contract(c, known_invariants=pj.invariants(), code_globs=cfg["code_globs"],
+                               doc_globs=cfg["doc_globs"])
+    start = ""
+    if not errs:
+        errs = lint(c)
+        more, start = adoption(cfg, pj, c)
+        errs += more
+    if not errs and a.dry_run:
+        out = Path(tempfile.mkdtemp(prefix="val-dry-out-"))
+        errs = dry_run(cfg, pj, c, out, start)
+        print((out / "dry_run.json").read_text() if (out / "dry_run.json").exists() else "(no checks to run)")
+        shutil.rmtree(out, ignore_errors=True)
+    for x in errs:
+        print(f"NOT_READY: {x}")
+    print("RESULT: " + ("NOT_READY" if errs else "FORM OK (dependencies, phase and revision are checked by the controller)"))
+    return 1 if errs else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

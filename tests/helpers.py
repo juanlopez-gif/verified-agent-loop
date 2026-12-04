@@ -56,7 +56,8 @@ class Env:
             "foreign_processes": {"watch_roots": [str(self.repo)], "exe": ["sleep"], "python_modules": ["pytest"],
                                   "python_scripts": ["qualification_runs*.py"]},
             "provider": {"executable": str(STUBS / "fake_claude.py"), "fallback": {"fable": "opus"}},
-            "on_phase_close": "continue", "stop_after_phase": "P1", "max_answer_wait_s": 1, "min_free_gb": 0}
+            "on_phase_close": "continue", "stop_after_phase": "P1", "max_answer_wait_s": 1, "min_free_gb": 0,
+            "dry_run": {"require_failing_check_for": []}}
         for k, v in cfg_over.items():
             if isinstance(v, dict) and isinstance(self.cfg.get(k), dict):
                 self.cfg[k].update(v)

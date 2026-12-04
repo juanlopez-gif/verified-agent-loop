@@ -1,5 +1,39 @@
 # Changelog
 
+## 1.4.0 — the contract is tested before the Implementer starts
+
+Closes the open patterns of `docs/contract-defects.md` (D2–D12). Every new rejection is a NOT_READY that
+returns to the Decision Maker and costs no implementation attempt.
+
+- New module `checks.py`:
+  - lint of `preconditions` and `mechanical_checks`: unparseable commands and forced exit statuses
+    (`|| true`, `; exit 0`) are rejected (D2, D3); a path both allowed and forbidden is rejected (D4);
+  - dry run: every mechanical check runs once on the base state before cycle 1 and is recorded in
+    `tasks/<id>/dry_run.json`; a check that cannot run is rejected; BUGFIX and FEATURE need at least one
+    check that fails on the base state (D3, D5, D7). Settings under `dry_run`;
+  - `adopt_from`: a redesigned task continues from the last commit of an aborted one; the adopted commit
+    is measured against the new scope and budget first (D6, D8);
+  - `post_merge_check`: optional command after each merge; a red result writes `control/MAIN_RED.md`,
+    makes repairing main the next task and keeps the phase gate closed (D12). `ci_github.py` waits for
+    the GitHub Actions runs of the merge commit;
+  - the same validation as a command for the Decision Maker:
+    `checks.py --config <project.json> <contract.json> [--dry-run]` (D11).
+- Every Decider prompt now carries the enforced contract form, generated from the validator's constants,
+  and the validation command (D11).
+- `documenter_owned_docs`: documents a contract cannot forbid to the Documenter (D9).
+- Mechanical checks may be given for any task type (they already ran after PASS; now documented).
+- `loop.py`: scope and budget measurement moved to `checks.py`; the controller is back under 1000 lines.
+- Role texts: Decider (test the contract, budget rule, exact comparisons, adoption, red main),
+  Implementer (`ADOPT-COMMIT`, `DRY-RUN`).
+- Template and examples: the example BUGFIX and FEATURE carry a mechanical check that fails on the base.
+- Tests: `tests/test_contract_checks.py` (17).
+- Behaviour change for existing projects: a BUGFIX or FEATURE contract without a mechanical check that
+  fails on the base state is now NOT_READY. Set `dry_run.require_failing_check_for` to `[]` to keep the
+  old behaviour.
+- Still not checked mechanically: the free-text `check` of each acceptance criterion, a criterion that
+  conflicts with a non-goal, and an exact comparison that only breaks on the final tree (D4, D5, D10 in
+  part). These remain instructions, backed by `CONTRACT_DEFECT` in the first cycle.
+
 ## 1.3.2 — documentation only
 
 - `docs/contract-defects.md` no longer names tasks of the consumer project (the core must not reference

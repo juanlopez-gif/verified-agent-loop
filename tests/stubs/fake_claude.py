@@ -135,6 +135,7 @@ if role == "decider":
     if step.get("gate"):
         tid = head["PHASE-GATE-TASK"]
     c["task_id"] = tid
+    c["mechanical_checks"] = []   # the template's example check belongs to the template's example task
     deep(c, step.get("contract", {}))
     d = Path(head["CONTRACT-DIR"].replace("<task_id>", tid))
     d.mkdir(parents=True, exist_ok=True)
@@ -148,7 +149,8 @@ elif role == "implementer":
               "report_path": head["REPORT-PATH"], "repo_path": "", "branch": "", "commit": "", "reason": ""})
         sys.exit(0)
     branch = step.get("branch") or head["BRANCH-PREFIX"] + "work"
-    sha = commit_files(repo, branch, files)
+    adopt = head.get("ADOPT-COMMIT", "(none)")
+    sha = commit_files(repo, branch, files, base="main" if adopt.startswith("(") else adopt)
     if step.get("advance_main"):
         g(repo, "checkout", "-q", "main")
         (Path(repo) / "other.txt").write_text("concurrent change\n")

@@ -30,6 +30,7 @@ tests while the controller runs (`<state_dir>/controller.lock` shows its pid).
 | `PAUSE` | you | wait at the next checkpoint until removed |
 | `STOP` | you | stop at the next checkpoint (the running session finishes first) |
 | `KILL_SESSION` | you | terminate the running session now (SIGINT, then SIGTERM); the task resumes on the next `run` |
+| `MAIN_RED.md` | controller | the post-merge check failed: the Decision Maker must repair main and no phase gate opens. Removed by the next green check; delete it yourself only if the failure was not real |
 
 Checkpoints: before and after every session and before integration. `notify_cmd` (optional) runs with
 `$VAL_MSG` when a decision is needed.
