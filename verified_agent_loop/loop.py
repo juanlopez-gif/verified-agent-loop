@@ -309,7 +309,16 @@ class Controller:
         if reasons:
             extra += "Your previous contract was NOT_READY. Fix exactly these points:\n- " + "\n- ".join(reasons) + "\n"
         if redesign:
-            extra += "A task was ABORTED after 3 failed cycles: redesign or split it under a new task_id.\n"
+            ab = self._last_aborted()
+            if ab.get("abort_cause") == "CONTRACT_DEFECT":
+                extra += (f"Task {ab['task_id']} was ABORTED because its implementer reported a CONTRACT DEFECT "
+                          f"(report: {ab.get('last_fail')}). Read that report and check the claim yourself. If it is "
+                          "right, issue a corrected contract under a new task_id; a criterion is corrected, never "
+                          "weakened to make the task pass. If it is wrong, say why in the new contract.\n")
+            else:
+                extra += (f"Task {ab.get('task_id')} was ABORTED after {ab.get('impl_attempts')} failed cycles "
+                          f"(reports in {self.pj.tasks / str(ab.get('task_id'))}): redesign or split it under a "
+                          "new task_id.\n")
         d = self.session("decider", self.model_for("decider", None, redesign), self.prompt("decider", header, files, extra))
         if "_error" in d:
             reasons[:] = [f"decider session failed: {d['_error']}"]
@@ -365,12 +374,15 @@ class Controller:
             return f"(write the plan JSON to {self.cfg['plan'].get('plan_file')} from the brief)"
         return f"{self.pj.repo() / self.cfg['plan']['plan_file']} (phase {phase['id']})"
 
-    def _recently_aborted(self) -> bool:
+    def _last_aborted(self) -> dict:
+        """State of the most recently updated task if it is ABORTED, else {}."""
         if not self.pj.tasks.exists():
-            return False
-        recent = sorted((self.tstate(d.name).get("updated", ""), self.tstate(d.name).get("status"))
-                        for d in self.pj.tasks.iterdir())
-        return bool(recent) and recent[-1][1] == "ABORTED"
+            return {}
+        states = sorted((self.tstate(d.name) for d in self.pj.tasks.iterdir()), key=lambda t: t.get("updated", ""))
+        return states[-1] if states and states[-1].get("status") == "ABORTED" else {}
+
+    def _recently_aborted(self) -> bool:
+        return bool(self._last_aborted())
 
     # ---------------------------------------------------------------- mechanical checks
     def is_doc(self, path: str) -> bool:
@@ -533,7 +545,22 @@ class Controller:
             im = self.role_session(st, "implementer", self.model_for("implementer", c),
                                    self.prompt("implementer", h, [f"Contract: {st['contract_file']}"]))
             st["impl_attempts"] = n
+            if not im.get("_error") and im["status"] == "CONTRACT_DEFECT" and im["reason"].strip():
+                # The contract itself cannot be met as written: repeating the cycle with the same contract
+                # cannot help, so the task goes straight back to the decider for redesign.
+                st["failures"].append("CONTRACT_DEFECT")
+                st["last_fail"] = self.fail_report(
+                    st, "contract_defect.md",
+                    f"The implementer reported a contract defect in cycle {n}.\n\nReason: {im['reason']}\n\n"
+                    f"Implementer report: {im.get('report_path') or '(none)'}\nContract: {st['contract_file']}\n")
+                st["status"], st["abort_cause"] = "ABORTED", "CONTRACT_DEFECT"
+                self.save(st)
+                self.metrics(st, c, "ABORTED")
+                self.log(f"{tid}: ABORTED in cycle {n} — CONTRACT_DEFECT reported by the implementer: "
+                         f"{im['reason'][:300]}")
+                return "ABORTED"
             why = im.get("_error") or (f"BLOCKED: {im['reason']}" if im["status"] == "BLOCKED"
+                                       else "CONTRACT_DEFECT reported without a reason" if im["status"] == "CONTRACT_DEFECT"
                                        else self.check_impl(st, im, c))
             if why:
                 st["failures"].append("IMPLEMENTER")

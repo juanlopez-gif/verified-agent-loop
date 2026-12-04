@@ -1,0 +1,55 @@
+# Contract defects: case log and what the framework should learn
+
+A *contract defect* is a task that could not finish because of how its contract was written, not because
+of the implementation. Every case observed in a consumer project is recorded here, in the same format, so
+that the framework (role texts, readiness checks, controller) can be changed on evidence.
+
+Rules for this file:
+- One entry per aborted or blocked task whose cause was the contract. Add the entry when it happens.
+- Describe the defect in general terms; quote the defective fragment only as far as needed. No
+  credentials, hosts, private paths or data from the consumer project.
+- Each entry names a *pattern*. A new pattern gets a row in the table of proposed changes.
+- A proposed change moves to "Done" with the version that implemented it.
+
+## Patterns and proposed framework changes
+
+| # | Pattern | Seen in | Proposed change | State |
+|---|---|---|---|---|
+| D1 | The same defective contract is handed to every implementation cycle before the redesign | C1, C2, C3 | Implementer status `CONTRACT_DEFECT`: abort in that cycle and name the report to the Decider | Done in 1.3.0 |
+| D2 | A `check` cannot run as written (shell or tool usage error), so it fails whatever the state | C1 | Definition of Ready: reject checks that fail `bash -n`; treat exit 126/127 and usage errors of a check as "check defect", not as an implementation failure | Open |
+| D3 | A `check` passes whatever the state (ends in `; exit 0`, `|| true`, or tests nothing in the place it runs) | C1, C2 | Definition of Ready: reject checks whose exit status is forced; Decider text: say what makes each check fail | Open |
+| D4 | A criterion needs something the same contract forbids (a non-goal, a forbidden path, a frozen environment) | C2 | Decider text: for each criterion, list what must change for it to pass and confirm the contract allows it | Open (instruction only since 1.3.0) |
+| D5 | An exact-equality oracle ignores files that the required procedure itself generates | C3 | Decider text: run the check against the real state before issuing the contract | Open (instruction only since 1.3.0) |
+| D6 | Finished, correct work is discarded with the aborted task and must be redone under the new id | C3 | Let a redesigned task adopt the aborted task's branch when the scope is identical | Open |
+| D7 | Nobody tests the contract before the Implementer starts | C1, C2, C3 | Optional "contract dry run" step: the controller runs every check once before cycle 1 and records which already pass, fail, or cannot run | Open |
+
+## Cases
+
+### C1 — operations task, first task of a clean-up phase (2026-12-03)
+- Task: `P11-S1` (OPERATIONS / CRITICAL). Result: ABORTED after 3 cycles; redone as `P11-S1b`, DONE.
+- Defect 1 (D2): a check piped `git rev-list --objects` into `git cat-file --batch-check='%(objectsize)'`
+  without separating the object name (`%(rest)` or `cut`), so every line printed `missing` and `test`
+  ended with "too many arguments" (exit 2). The real state met the criterion.
+- Defect 2 (D3): another check passed vacuously when run outside a repository.
+- Cost: three implementer sessions; the user had to answer, because the task gated the remote. The
+  profile's `remote.required_after_task` named the aborted id and had to be edited by hand.
+- Extra lesson: a config key that names a task id breaks when that task is redesigned under a new id.
+
+### C2 — merge task (2026-12-04)
+- Task: `P11-T12b` (BUGFIX / CRITICAL). Result: ABORTED after 3 cycles in 4 minutes; redesigned by the
+  Decider without help as `P11-T12b2`.
+- Defect (D4): a criterion required the full suite to pass with the shared virtual environment, while the
+  contract listed changing that environment as a non-goal. Three new tests imported the installed package,
+  which was older than the merged code, so they could only pass after re-installing.
+- Also (D3): the check of that criterion ended in `; exit 0`, so mechanically it could never fail; the
+  Implementer reported the real result instead of relying on it.
+
+### C3 — redesign of C2 (2026-12-04)
+- Task: `P11-T12b2` (BUGFIX / CRITICAL). Result: ABORTED after 3 cycles; the controller asked the user
+  ("two tasks aborted in a row"). Redesign requested with only the defective term corrected.
+- Defect (D5): the check compared the installed package with the source tree using `diff -rq`; the
+  non-editable installation that the same contract required always adds a generated build-manifest file,
+  so the diff could never be empty. Everything else passed (full suite, acceptance gate, oracle).
+- Correction asked of the Decider: exclude exactly that generated file and add an equality check of the
+  build identity, so the criterion is not weaker than before.
+- Cost (D6): the complete, correct implementation of cycle 1 could not be accepted.

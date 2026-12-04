@@ -67,6 +67,35 @@ class Mechanical(unittest.TestCase):
         self.assertEqual([r["result"] for r in e.metrics()], ["ABORTED"])
         self.assertNotIn("verifier", " ".join(e.calls()))                  # never verified
 
+    def test_contract_defect_goes_back_to_the_decider_after_one_cycle(self):
+        """1.3.0: an implementer that proves the contract cannot be met as written does not burn the
+        remaining cycles; the task is ABORTED at once and the decider is told where the report is."""
+        e = Env()
+        e.scenario(decider=[{}, {"task_id": "P1-T01b"}, GATE],
+                   implementer=[{"status": "CONTRACT_DEFECT", "override": {"reason": "AC2 check cannot exit 0"}},
+                                {"files": TASK_FILES}, {"files": {"docs/gate.md": "ok\n"}}])
+        rc, out = e.run("run", "--max-tasks", "3")
+        st = e.state("P1-T01")
+        self.assertEqual((st["status"], st["impl_attempts"], st["abort_cause"]), ("ABORTED", 1, "CONTRACT_DEFECT"), out)
+        self.assertEqual(st["failures"], ["CONTRACT_DEFECT"])
+        self.assertIn("AC2 check cannot exit 0", Path(st["last_fail"]).read_text())
+        self.assertEqual(e.calls().count("implementer sonnet") + e.calls().count("implementer opus"), 3, e.calls())
+        self.assertEqual(e.state("P1-T01b")["status"], "DONE", out)          # the redesign runs normally
+        self.assertEqual(e.state("P1-GATE")["status"], "DONE", out)
+        self.assertEqual([r["result"] for r in e.metrics()], ["ABORTED", "DONE", "DONE"])
+        prompts = (e.tmp / "fake" / "prompts.log").read_text()
+        self.assertIn("P1-T01 was ABORTED because its implementer reported a CONTRACT DEFECT", prompts)
+        self.assertIn("contract_defect.md", prompts)
+
+    def test_contract_defect_without_a_reason_is_an_ordinary_rejection(self):
+        e = Env()
+        e.scenario(decider=[{}], implementer=[{"status": "CONTRACT_DEFECT"}])
+        rc, out = e.run("run", "--max-tasks", "1")
+        st = e.state("P1-T01")
+        self.assertEqual((st["status"], st["impl_attempts"]), ("ABORTED", 3), out)
+        self.assertNotIn("abort_cause", st)
+        self.assertIn("CONTRACT_DEFECT reported without a reason", out)
+
     def test_lying_commit_rejected(self):
         e = Env()
         e.scenario(decider=[{}], implementer=[{"files": TASK_FILES, "lie_commit": "deadbeef" * 5}])

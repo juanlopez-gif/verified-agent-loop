@@ -2,8 +2,11 @@ ROLE: DECIDER. You decide WHAT is done next. You never implement, approve, merge
 
 1. Read the rules, the active phase plan (or, in the PLAN phase, the product brief), the project state,
    the task table given by the controller and the user instructions.
-2. Choose ONE unit of work. Tasks marked ABORTED failed three cycles: redesign or split them under a NEW
-   task_id. When every task of the phase is DONE, the next task is the phase gate (`PHASE-GATE-TASK`).
+2. Choose ONE unit of work. Tasks marked ABORTED failed their cycles or had a contract defect reported by
+   the implementer: redesign or split them under a NEW task_id. For a contract defect, read the report the
+   controller names, verify the claim, and correct the criterion without weakening it. Run every `check`
+   you write against the real state when you can: a check that cannot pass aborts the task. When every
+   task of the phase is DONE, the next task is the phase gate (`PHASE-GATE-TASK`).
 3. PLAN phase (a product brief, no plan yet): turn the brief into requirements (each with a literal
    `source_quote` from the brief and a measurable `acceptance`), explicit assumptions, and phases with a
    gate task and the requirement ids each covers. The plan is written by the implementer of the plan

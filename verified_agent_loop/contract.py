@@ -238,7 +238,7 @@ REPORT_SCHEMAS = {
                         "action": {"type": "string", "enum": ["TASK", "BLOCKED", "WAIT"]},
                         "task_id": S, "contract_path": S, "reason": S}),
     "implementer": _schema({"report_schema_version": VER, "contract_sha256": S,
-                            "status": {"type": "string", "enum": ["DONE", "BLOCKED"]},
+                            "status": {"type": "string", "enum": ["DONE", "BLOCKED", "CONTRACT_DEFECT"]},
                             "report_path": S, "repo_path": S, "branch": S, "commit": S, "reason": S}),
     "verifier": _schema({"report_schema_version": VER, "contract_sha256": S, "verified_commit": S,
                          "verdict": {"type": "string", "enum": ["PASS", "FAIL"]},

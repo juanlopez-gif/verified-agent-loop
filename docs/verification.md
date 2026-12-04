@@ -60,6 +60,12 @@ Legend: **[Checked]** implemented by the controller and covered by a test in `te
 - At most `max_cycles` (≤ 3) cycles per task; then ABORTED, and the Decision Maker redesigns or splits
   under a new id (a phase gate re-opens with a higher revision) **[Checked]**. Two aborts in a row ask the
   user **[Checked]**.
+- Contract defect: an Implementer that shows a criterion, check or precondition cannot be met as written
+  returns `CONTRACT_DEFECT` with a reason. The task is ABORTED in that cycle (`abort_cause:
+  CONTRACT_DEFECT`, report `contract_defect.md`) instead of repeating the same contract, and the next
+  Decision Maker prompt names the task and the report **[Checked]**. A `CONTRACT_DEFECT` without a reason
+  is an ordinary rejection and consumes the cycle **[Checked]**. Whether the claim is right, and that the
+  corrected criterion is not weaker, is judged by the Decision Maker **[Instructed]**.
 - Findings not caused by the change are reported as new findings, not as a FAIL **[Instructed]**.
 - Engineering verdict and scientific result are separate; a negative scientific result is valid
   **[Checked]** for the fields, **[Instructed]** for the interpretation.

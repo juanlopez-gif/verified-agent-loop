@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.3.0 — a defective contract goes back to the decider at once
+
+- New: the Implementer may return `status: CONTRACT_DEFECT` (with a reason) when the contract cannot be
+  met as written whatever the implementation. The controller aborts the task in that cycle
+  (`abort_cause: CONTRACT_DEFECT`, report `tasks/<id>/contract_defect.md`) and the next Decider prompt names
+  the task and the report. Before, the same contract was handed to three Implementers in a row before the
+  redesign. The redesign still needs a new task_id and "two aborts in a row" still asks the user.
+- A `CONTRACT_DEFECT` without a reason is an ordinary rejection and consumes the cycle.
+- The redesign prompt now always names the aborted task and where its reports are.
+- Role texts: Implementer (when the status applies and when it does not), Decider (verify the claim,
+  correct without weakening, run the checks it writes).
+- Tests: two regressions in `tests/test_cycle.py`. Closes the known limitation noted under 1.2.1.
+- Not checked mechanically: that the defect claim is true. The Decider judges it.
+
 ## 1.2.2 — the findings file is governed by its own rule only
 
 - Fix: a contract that listed the findings file under `forbidden_paths` (deciders do this to keep the

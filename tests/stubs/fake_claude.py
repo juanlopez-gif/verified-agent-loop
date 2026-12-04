@@ -74,6 +74,9 @@ counts[role] = n + 1
 model = sys.argv[sys.argv.index("--model") + 1]
 with (state / "calls.log").open("a") as fh:
     fh.write(f"{role} {model}\n")
+if role == "decider":   # lets tests assert what the controller told the decider
+    with (state / "prompts.log").open("a") as fh:
+        fh.write(prompt + "\n=====\n")
 if os.environ.get("ANTHROPIC_API_KEY"):
     (state / "API_KEY_LEAKED").write_text("the controller must remove API billing variables")
 if model == "fable" and os.environ.get("FAKE_NO_FABLE"):

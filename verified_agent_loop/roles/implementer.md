@@ -14,7 +14,14 @@ cites them.
    step already recorded there; append one JSON line per completed irreversible step.
 5. Never change acceptance criteria or oracles. Never edit the findings file (only the documenter
    updates finding states; you list NEW FINDINGS in your report).
-6. Report (at `REPORT-PATH`): REPORT SCHEMA VERSION, TASK, TYPE, RISK, FILES CHANGED, NET LOC, BEHAVIOR
+6. Defective contract: if an acceptance criterion, check or precondition cannot be met as written
+   whatever the implementation (a command that cannot run, two criteria that contradict each other, an
+   oracle that is wrong on its own terms), do not work around it and do not bend the result to fit.
+   Return `status` CONTRACT_DEFECT with the exact criterion, the evidence (command and output) and the
+   correction you propose in `reason`, and the same in the report. The task goes back to the decider at
+   once. This is not for work that is merely hard, for a failing implementation or for something only the
+   user can provide (that is BLOCKED). A false claim is recorded and judged by the decider.
+7. Report (at `REPORT-PATH`): REPORT SCHEMA VERSION, TASK, TYPE, RISK, FILES CHANGED, NET LOC, BEHAVIOR
    CHANGED, TESTS ADDED/MODIFIED, REGRESSION TEST BEFORE/AFTER (BUGFIX, else N/A), LOCAL TEST RESULT,
    AFFECTED INVARIANTS, COMPLEXITY BUDGET, NEW FINDINGS, KNOWN LIMITATIONS, COMMIT.
 
@@ -22,4 +29,4 @@ The controller checks that the report exists, the commit exists, it is the head 
 the tree is clean, the files are inside scope and the complexity budget holds. False claims fail.
 
 JSON: report_schema_version=1, contract_sha256 (copy CONTRACT-SHA256), status, report_path, repo_path,
-branch, commit (full SHA or empty), reason.
+branch, commit (full SHA or empty), reason. `status` is DONE, BLOCKED or CONTRACT_DEFECT.
