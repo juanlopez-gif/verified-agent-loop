@@ -31,8 +31,9 @@ Legend: **[Checked]** implemented by the controller and covered by a test in `te
 - The **final content** (merge-base with `main` … documentation commit) is checked again against the
   contract, whatever the Verifier answered **[Checked]**:
   - `forbidden_paths` apply to **every** changed file, documentation included;
-  - the findings file may be changed by the Documenter only (new findings and lifecycle moves), provided it
-    is genuine documentation outside `forbidden_paths`; a verified implementation that touches it is rejected;
+  - the findings file has its own rule: only the Documenter may change it (new findings and lifecycle
+    moves), and it always may, even if the contract lists that file under `forbidden_paths`; a verified
+    implementation that touches it is rejected;
   - a file is documentation only if it matches `doc_globs` **and does not** match `code_globs` — code
     classification wins (so `docs/tool.py` is code when `code_globs` contains `**/*.py`);
   - only genuine documentation is exempt from `allowed_files` and from the budget;

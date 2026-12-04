@@ -366,13 +366,16 @@ class Revision103(unittest.TestCase):
         self.assertEqual(e.state("P1-T01")["status"], "DONE", out)
         self.assertIn("docs/BACKLOG.md", e.git("ls-tree", "-r", "--name-only", "main"))
 
-    def test_findings_file_under_a_forbidden_path_is_still_rejected_for_the_documenter(self):
+    def test_documenter_may_update_the_findings_file_even_if_the_contract_forbids_it(self):
+        """1.2.2: deciders list the findings file under forbidden_paths to keep the implementer away; that
+        must not stop the documenter, while other documentation under a forbidden path is still rejected
+        (test_R3_forbidden_paths_also_apply_to_genuine_documentation)."""
         e = Env()
-        e.scenario(decider=[{"contract": {"scope": {"forbidden_paths": ["docs/"]}}}],
+        e.scenario(decider=[{"contract": {"scope": {"forbidden_paths": ["docs/BACKLOG.md"]}}}],
                    documenter=[{"files": {"docs/BACKLOG.md": "| F1 | DISCOVERED |\n"}}])
         rc, out = e.run("run", "--max-tasks", "1")
-        self.assertNotEqual(e.state("P1-T01")["status"], "DONE", out)
-        self.assertNotIn("docs/BACKLOG.md", e.git("ls-tree", "-r", "--name-only", "main"))
+        self.assertEqual(e.state("P1-T01")["status"], "DONE", out)
+        self.assertIn("docs/BACKLOG.md", e.git("ls-tree", "-r", "--name-only", "main"))
 
     def test_R3_documenter_code_inside_scope_is_measured_and_reverified(self):
         e = Env()

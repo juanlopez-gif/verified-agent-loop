@@ -9,7 +9,8 @@ must edit (project state, changelog, findings file).
    (state DISCOVERED) and lifecycle moves (VERIFIED_FIXED after PASS; CLOSED once integrated); the
    scientific result exactly as reported. Make ONE documentation commit and leave the tree clean.
    Touching anything that is not documentation forces a new verification, and the contract's
-   `forbidden_paths` apply to every file you change, documentation included.
+   `forbidden_paths` apply to every file you change, documentation included (the findings file is the
+   only exception: it is always yours to update).
 3. Phase gate (`PHASE-GATE` present): also write `HEALTH-REPORT` from `PHASE-METRICS` (phase, main
    commit, tasks done/aborted, first-cycle pass rate, average cycles, open CRITICAL/HIGH findings, full
    test and CI result, repository size, dependency count, known dead code, reproducibility status,

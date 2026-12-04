@@ -402,11 +402,14 @@ class Controller:
         sc = c["scope"]
         # Prohibitions apply to every changed file, documentation included; the doc exemption only waives
         # allowed_files and the budget for genuine documentation (never for code).
-        # The findings file belongs to the documenter: nobody else may touch it, and the documenter may only
-        # when it is genuine documentation outside the contract's forbidden_paths.
+        # The findings file has its own rule and no other: nobody but the documenter may touch it, and the
+        # documenter always may (its role requires it), even when a contract lists it under forbidden_paths
+        # to keep the implementer away. It must still be genuine documentation.
         findings = self.cfg["findings_file"]
-        bad = [f for f in all_files if C.match_any(f, sc["forbidden_paths"])
-               or (f == findings and not (doc_exempt and self.is_doc(f)))
+        doc_findings = doc_exempt and self.is_doc(findings)
+        bad = [f for f in all_files
+               if (f == findings and not doc_findings)
+               or (f != findings and C.match_any(f, sc["forbidden_paths"]))
                or (f in files and not C.match_any(f, sc["allowed_files"]))]
         b, over = c["complexity_budget"], []
         meas = {"max_files_changed": len(files), "max_net_loc": net, "max_new_dependencies": deps,

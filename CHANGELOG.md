@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.2.2 — the findings file is governed by its own rule only
+
+- Fix: a contract that listed the findings file under `forbidden_paths` (deciders do this to keep the
+  Implementer away) still blocked the Documenter after 1.2.1. The findings file is now exempt from
+  `forbidden_paths` for the Documenter; nobody else may touch it. Other documentation under a forbidden
+  path is still rejected.
+- Documenter role text and `docs/verification.md` updated; regression test replaced accordingly.
+
 ## 1.2.1 — documenter may update the findings file
 
 - Fix: the final content check of the documentation step rejected any change to `findings_file`, although
