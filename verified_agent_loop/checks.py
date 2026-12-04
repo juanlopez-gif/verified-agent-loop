@@ -152,6 +152,17 @@ def adoption(cfg: dict, pj: Project, c: dict) -> tuple[list[str], str]:
 
 
 # --------------------------------------------------------------------------- dry run
+def missing_check(cfg: dict, c: dict) -> list[str]:
+    """The part of the dry-run rule that needs no run: a task type that must prove its outcome has no
+    mechanical check at all."""
+    dr = cfg["dry_run"]
+    if not dr["enabled"] or c["task_type"] in dr["skip_task_types"] or c.get("mechanical_checks") \
+            or c["task_type"] not in dr["require_failing_check_for"]:
+        return []
+    return [f"{c['task_type']} needs at least one entry in mechanical_checks that fails on the base state "
+            "and passes when the task is done (the controller runs it before and after)"]
+
+
 def dry_run(cfg: dict, pj: Project, c: dict, tdir: Path, start: str = "") -> list[str]:
     """Run every mechanical check once on the base state (a clean temporary worktree of main, or of the
     adopted commit), before any implementer session. Recorded in <task>/dry_run.json for the implementer.
@@ -163,8 +174,7 @@ def dry_run(cfg: dict, pj: Project, c: dict, tdir: Path, start: str = "") -> lis
         return []
     need_fail = c["task_type"] in dr["require_failing_check_for"]
     if not checks:
-        return ([f"{c['task_type']} needs at least one entry in mechanical_checks that fails on the base state "
-                 "and passes when the task is done (the controller runs it before and after)"] if need_fail else [])
+        return missing_check(cfg, c)
     repo, reasons, rows = pj.repo(), [], []
     tmp = Path(tempfile.mkdtemp(prefix="val-dry-"))
     try:
@@ -239,7 +249,7 @@ def main(argv=None) -> int:
     if not errs:
         errs = lint(c)
         more, start = adoption(cfg, pj, c)
-        errs += more
+        errs += more + ([] if a.dry_run else missing_check(cfg, c))
     if not errs and a.dry_run:
         out = Path(tempfile.mkdtemp(prefix="val-dry-out-"))
         errs = dry_run(cfg, pj, c, out, start)

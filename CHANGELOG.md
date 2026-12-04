@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.4.1 — the validation command reports a missing mechanical check without a dry run
+
+- `checks.py <contract.json>` (no `--dry-run`) now also reports a BUGFIX or FEATURE that has no mechanical
+  check at all. Before, only `--dry-run` and the controller said so, which cost the Decision Maker one
+  rejected contract. No change to what the controller accepts.
+
 ## 1.4.0 — the contract is tested before the Implementer starts
 
 Closes the open patterns of `docs/contract-defects.md` (D2–D12). Every new rejection is a NOT_READY that

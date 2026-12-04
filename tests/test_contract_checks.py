@@ -172,6 +172,9 @@ class DeciderForm(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn("complexity 'medium' not in", out)
         self.assertIn("mechanical_checks must be a list of {cmd, expect_exit}", out)
+        rc, out = check(mechanical_checks=[])             # seen without running anything
+        self.assertEqual(rc, 1)
+        self.assertIn("needs at least one entry in mechanical_checks", out)
         rc, out = check("--dry-run")                      # the template's own check fails on the base: accepted
         self.assertEqual(rc, 0, out)
         self.assertIn("FAILS_ON_BASE", out)
