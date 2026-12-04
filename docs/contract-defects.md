@@ -25,6 +25,7 @@ Rules for this file:
 | D7 | Nobody tests the contract before the Implementer starts | C1, C2, C3, C4 | Optional "contract dry run" step: the controller runs every check once before cycle 1 and records which already pass, fail, or cannot run | Open |
 | D8 | The complexity budget is written without knowing how the controller measures it (merge-base of `main` and the branch, so an adopted merge counts in full) | C4 | Show the measurement rule in the contract template and Decider text; at readiness, warn when a budget of 0 meets a task whose goal is to bring existing commits in | Open |
 | D9 | The contract forbids a file that the controller or the role text requires from another role (health report, changelog) | C5 | Health report owned by the gate's Documenter; retry reason passed to the Documenter. Still open: reject at readiness a contract whose `forbidden_paths` cover a controller-required file | Partly done in 1.3.1 |
+| D10 | An oracle requires a recorded identity hash (e.g. a plan hash) to equal one recomputed on the final tree, but the hash covers the files the task must commit after recording it (the results file itself, the report), so equality needs a hash fixed point | C6 | Decider text: for each hash compared across commits, state what it covers and confirm that nothing the task writes after the measurement is inside it; contract dry run (D7) on a tree that already contains a placeholder results file | Open |
 
 ## Cases
 
@@ -79,3 +80,17 @@ Rules for this file:
   have repeated the same commit for ever.
 - Resolution: framework 1.3.1 (health report owned by the gate's Documenter; rejection reason passed on).
   The changelog stays forbidden for this task, as the contract says.
+
+### C6 — experimental ablation with a frozen decision rule (2026-12-04)
+- Task: a performance ablation (PERFORMANCE / HIGH). Result: CONTRACT_DEFECT reported by the Implementer in
+  cycle 1; every other check of the oracle passed.
+- Defect (D10): one oracle check re-ran the default command on the final tree and required the plan hash to
+  equal the one recorded in the committed results manifest. The plan hash includes a code-snapshot field
+  that hashes every file of the checkout, including the results manifest (which stores the plan hash) and
+  the task report (which must quote the oracle output). Measured: the snapshot changes when the manifest is
+  added and again when one byte of it changes. The makespans matched; only the hash could never match.
+- Correction proposed: compare the plan hash without the code-snapshot field (or compare makespan plus a
+  hash of the logical plan that excludes provenance fields), or restrict the snapshot to the code paths
+  that the identity is meant to cover.
+- Cost: one implementer cycle; the campaign (24 runs) is reusable if the redesign keeps the measured commit.
+
