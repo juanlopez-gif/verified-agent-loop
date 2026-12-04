@@ -15,13 +15,14 @@ Rules for this file:
 
 | # | Pattern | Seen in | Proposed change | State |
 |---|---|---|---|---|
-| D1 | The same defective contract is handed to every implementation cycle before the redesign | C1, C2, C3 | Implementer status `CONTRACT_DEFECT`: abort in that cycle and name the report to the Decider | Done in 1.3.0 |
+| D1 | The same defective contract is handed to every implementation cycle before the redesign | C1, C2, C3, C4 | Implementer status `CONTRACT_DEFECT`: abort in that cycle and name the report to the Decider | Done in 1.3.0 |
 | D2 | A `check` cannot run as written (shell or tool usage error), so it fails whatever the state | C1 | Definition of Ready: reject checks that fail `bash -n`; treat exit 126/127 and usage errors of a check as "check defect", not as an implementation failure | Open |
 | D3 | A `check` passes whatever the state (ends in `; exit 0`, `|| true`, or tests nothing in the place it runs) | C1, C2 | Definition of Ready: reject checks whose exit status is forced; Decider text: say what makes each check fail | Open |
 | D4 | A criterion needs something the same contract forbids (a non-goal, a forbidden path, a frozen environment) | C2 | Decider text: for each criterion, list what must change for it to pass and confirm the contract allows it | Open (instruction only since 1.3.0) |
 | D5 | An exact-equality oracle ignores files that the required procedure itself generates | C3 | Decider text: run the check against the real state before issuing the contract | Open (instruction only since 1.3.0) |
 | D6 | Finished, correct work is discarded with the aborted task and must be redone under the new id | C3 | Let a redesigned task adopt the aborted task's branch when the scope is identical | Open |
-| D7 | Nobody tests the contract before the Implementer starts | C1, C2, C3 | Optional "contract dry run" step: the controller runs every check once before cycle 1 and records which already pass, fail, or cannot run | Open |
+| D7 | Nobody tests the contract before the Implementer starts | C1, C2, C3, C4 | Optional "contract dry run" step: the controller runs every check once before cycle 1 and records which already pass, fail, or cannot run | Open |
+| D8 | The complexity budget is written without knowing how the controller measures it (merge-base of `main` and the branch, so an adopted merge counts in full) | C4 | Show the measurement rule in the contract template and Decider text; at readiness, warn when a budget of 0 meets a task whose goal is to bring existing commits in | Open |
 
 ## Cases
 
@@ -53,3 +54,14 @@ Rules for this file:
 - Correction asked of the Decider: exclude exactly that generated file and add an equality check of the
   build identity, so the criterion is not weaker than before.
 - Cost (D6): the complete, correct implementation of cycle 1 could not be accepted.
+
+### C4 — second redesign of C2 (2026-12-04)
+- Task: `P11-T12b3` (BUGFIX / CRITICAL). Result: one mechanical FAIL (budget), then two BLOCKED cycles and
+  ABORTED; redesigned by the Decider without help as `P11-T12b4`, DONE.
+- Defect (D8): `complexity_budget` set `max_new_dependencies: 0` and `max_new_cli_flags: 0`, while the
+  task had to carry an existing merge unchanged. The controller measures from the merge-base with `main`,
+  so the merge counted as 31 new dependencies and 18 new CLI flags. The criteria and the budget could not
+  both hold.
+- Note: the first cycle was rejected by the controller's own budget check, not by the Implementer; with
+  1.3.0 the Implementer could have reported the defect in cycle 2 instead of repeating it in cycle 3.
+- Running total for this merge: four contracts (C2, C3, C4 and the one that passed) for one piece of work.
