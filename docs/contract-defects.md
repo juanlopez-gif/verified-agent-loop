@@ -7,7 +7,8 @@ that the framework (role texts, readiness checks, controller) can be changed on 
 Rules for this file:
 - One entry per aborted or blocked task whose cause was the contract. Add the entry when it happens.
 - Describe the defect in general terms; quote the defective fragment only as far as needed. No
-  credentials, hosts, private paths or data from the consumer project.
+  credentials, hosts, private paths, task ids or data from the consumer project: the consumer keeps its
+  own table from case number to task.
 - Each entry names a *pattern*. A new pattern gets a row in the table of proposed changes.
 - A proposed change moves to "Done" with the version that implemented it.
 
@@ -28,7 +29,7 @@ Rules for this file:
 ## Cases
 
 ### C1 — operations task, first task of a clean-up phase (2026-12-03)
-- Task: `P11-S1` (OPERATIONS / CRITICAL). Result: ABORTED after 3 cycles; redone as `P11-S1b`, DONE.
+- Task: the first operations task (OPERATIONS / CRITICAL). Result: ABORTED after 3 cycles; redone as a new id, DONE.
 - Defect 1 (D2): a check piped `git rev-list --objects` into `git cat-file --batch-check='%(objectsize)'`
   without separating the object name (`%(rest)` or `cut`), so every line printed `missing` and `test`
   ended with "too many arguments" (exit 2). The real state met the criterion.
@@ -38,8 +39,8 @@ Rules for this file:
 - Extra lesson: a config key that names a task id breaks when that task is redesigned under a new id.
 
 ### C2 — merge task (2026-12-04)
-- Task: `P11-T12b` (BUGFIX / CRITICAL). Result: ABORTED after 3 cycles in 4 minutes; redesigned by the
-  Decider without help as `P11-T12b2`.
+- Task: a merge task (BUGFIX / CRITICAL). Result: ABORTED after 3 cycles in 4 minutes; redesigned by the
+  Decider without help as a second task.
 - Defect (D4): a criterion required the full suite to pass with the shared virtual environment, while the
   contract listed changing that environment as a non-goal. Three new tests imported the installed package,
   which was older than the merged code, so they could only pass after re-installing.
@@ -47,7 +48,7 @@ Rules for this file:
   Implementer reported the real result instead of relying on it.
 
 ### C3 — redesign of C2 (2026-12-04)
-- Task: `P11-T12b2` (BUGFIX / CRITICAL). Result: ABORTED after 3 cycles; the controller asked the user
+- Task: a second task (BUGFIX / CRITICAL). Result: ABORTED after 3 cycles; the controller asked the user
   ("two tasks aborted in a row"). Redesign requested with only the defective term corrected.
 - Defect (D5): the check compared the installed package with the source tree using `diff -rq`; the
   non-editable installation that the same contract required always adds a generated build-manifest file,
@@ -57,8 +58,8 @@ Rules for this file:
 - Cost (D6): the complete, correct implementation of cycle 1 could not be accepted.
 
 ### C4 — second redesign of C2 (2026-12-04)
-- Task: `P11-T12b3` (BUGFIX / CRITICAL). Result: one mechanical FAIL (budget), then two BLOCKED cycles and
-  ABORTED; redesigned by the Decider without help as `P11-T12b4`, DONE.
+- Task: the third contract for the same merge (BUGFIX / CRITICAL). Result: one mechanical FAIL (budget), then two BLOCKED cycles and
+  ABORTED; redesigned by the Decider without help as a fourth task, DONE.
 - Defect (D8): `complexity_budget` set `max_new_dependencies: 0` and `max_new_cli_flags: 0`, while the
   task had to carry an existing merge unchanged. The controller measures from the merge-base with `main`,
   so the merge counted as 31 new dependencies and 18 new CLI flags. The criteria and the budget could not
@@ -68,7 +69,7 @@ Rules for this file:
 - Running total for this merge: four contracts (C2, C3, C4 and the one that passed) for one piece of work.
 
 ### C5 — phase gate (2026-12-04)
-- Task: `P11-GATE` (OPERATIONS / CRITICAL). Result: implementation verified PASS, then the documentation
+- Task: a phase gate (OPERATIONS / CRITICAL). Result: implementation verified PASS, then the documentation
   commit was refused and the controller asked the user. Not aborted.
 - Defect (D9): to keep the Implementer away, the contract listed `docs/phase_reports/**` and
   `CHANGELOG.md` under `forbidden_paths`. The controller requires the health report in that folder from

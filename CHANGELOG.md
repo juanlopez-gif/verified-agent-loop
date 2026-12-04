@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.2 — documentation only
+
+- `docs/contract-defects.md` no longer names tasks of the consumer project (the core must not reference
+  any consumer). No code change since 1.3.1.
+
 ## 1.3.1 — a phase gate cannot be made impossible by its own contract
 
 - Fix: a gate contract that listed the health-report folder under `forbidden_paths` could never close:

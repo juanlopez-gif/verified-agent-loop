@@ -12,7 +12,7 @@ readiness, dependencies, scope and complexity budget, commit identity, documenta
 integration checks on the merged tree, a fail-closed push gate and SHA reconciliation. The controller is
 not an agent, a server or a project manager, and it never trusts a role's claim when it can check it.
 
-- Version: `verified_agent_loop/VERSION` (1.3.1). Changes: [CHANGELOG.md](CHANGELOG.md).
+- Version: `verified_agent_loop/VERSION` (1.3.2). Changes: [CHANGELOG.md](CHANGELOG.md).
 - Status: private repository; **no licence has been granted yet** ([LICENSE-PENDING.md](LICENSE-PENDING.md)).
 - Platform: Linux (uses `/proc`), Python ≥ 3.9 (standard library only), Git.
 
