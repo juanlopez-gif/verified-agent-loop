@@ -28,6 +28,7 @@ Rules for this file:
 | D10 | An oracle requires a recorded identity hash (e.g. a plan hash) to equal one recomputed on the final tree, but the hash covers the files the task must commit after recording it (the results file itself, the report), so equality needs a hash fixed point | C6 | Decider text: for each hash compared across commits, state what it covers and confirm that nothing the task writes after the measurement is inside it; contract dry run (D7) on a tree that already contains a placeholder results file | Instruction only in 1.4.0 (Decider text names the fixed-point case); when missed it costs one cycle (D1) |
 | D11 | The Decider writes a contract that the readiness check rejects for its form (a value outside a closed list, a field with the wrong shape, a block that the task type requires and is missing). Seen five times in two days, twice for the same field. Not an abort: the controller rejects it and the Decider corrects it in a second session | — (readiness rejections, no case) | Put the closed lists and the shape of every field in the Decider role text or the contract template; let the Decider validate its contract with a command before returning it | Done in 1.4.0: the enforced form is generated from the validator into every Decider prompt; `checks.py` validates a contract file on request |
 | D12 | The regression command of the contract runs in a local environment that does not match a clean install (the consumer reported an outdated installed copy of the package being imported by subprocess tests), so the local gate passes while the hosted CI fails; several tasks were closed before anyone looked at the CI | — (found by the Decider, no abort) | Preflight check that the importable package is the checkout under test; optional controller step that reads the CI result of `main` after each merge and blocks the next task when it is red | Done in 1.4.0: `post_merge_check` (with `ci_github.py` for GitHub Actions) marks main red, makes its repair the next task and keeps the phase gate closed. The preflight check that the importable package is the checkout stays with the consumer (`required_preconditions`) |
+| D13 | A new oracle encodes a convention (an identifier format, a naming rule) that contradicts a validator already in the tree, and that validator sits in a path the contract forbids. Both must pass, so no implementation can | C7 | Decider text: before writing an oracle, read the existing validators that the acceptance criteria also call and reuse their conventions. The dry run cannot see this: the check fails on the base as it should. Open |
 
 ## Cases
 
@@ -96,3 +97,18 @@ Rules for this file:
   that the identity is meant to cover.
 - Cost: one implementer cycle; the campaign (24 runs) is reusable if the redesign keeps the measured commit.
 
+### C7 — executing an optimised plan in the simulator (2026-12-04)
+- Task: a feature (FEATURE / HIGH), first contract written under 1.4.1. Result: CONTRACT_DEFECT reported by
+  the Implementer in cycle 1, three minutes after starting. The dry run had accepted the contract (its one
+  mechanical check failed on the base, as required).
+- Defect (D13): the oracle script required the start event of each empty move to carry the identifier
+  `timeline/<row id>`. The existing execution validator, which the same criterion also calls and which is in
+  a forbidden path, requires the set of those identifiers to equal the row ids without a prefix. With the
+  prefix the validator rejects the execution; without it the oracle does. Measured by the Implementer with a
+  minimal script on a real plan.
+- Correction proposed by the Implementer: key the oracle by the row id (the prefixed form belongs to the
+  segments, not to the action), and allow checkpoints only with at most one active move.
+- Cost: one short implementer cycle. No repository change. The redesign was interrupted by an unrelated
+  machine incident and resumed eight hours later.
+- What 1.4.x did and did not do: the early report (D1) worked. The dry run (D7) cannot detect an
+  unsatisfiable oracle; only running the oracle against a candidate implementation can.
