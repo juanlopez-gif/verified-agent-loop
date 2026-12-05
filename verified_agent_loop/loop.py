@@ -37,7 +37,7 @@ sys.path.insert(0, str(HERE))
 import checks as K  # noqa: E402
 import contract as C  # noqa: E402
 from project import (Lock, NeedUser, Project, Stop, auth_check, foreign_processes, git, load_config,  # noqa: E402
-                     now, preflight_checks, read_json, run, session_context, sha256_bytes, write_json)
+                     mem_available_mb, now, preflight_checks, read_json, run, session_context, sha256_bytes, write_json)
 
 CORE_VERSION = (HERE / "VERSION").read_text().strip() if (HERE / "VERSION").exists() else "dev"
 ROLES = ("decider", "implementer", "verifier", "documenter")
@@ -70,10 +70,32 @@ class Controller:
         (self.pj.state / "LAST_STATUS.txt").write_text(f"{now()}\n{msg}\n", encoding="utf-8")
         self.log(f"STATUS: {msg}")
 
+    def activity(self, msg: str) -> None:
+        """What the controller is doing now (LAST_STATUS.txt only; PROGRESS.md already has the event)."""
+        (self.pj.state / "LAST_STATUS.txt").write_text(f"{now()}\n{msg}\n", encoding="utf-8")
+
     def notify(self, msg: str) -> None:
+        """Tell the user out of band (config `notify_cmd`, message in $VAL_MSG). Never stops the loop."""
         cmd = self.cfg.get("notify_cmd")
         if cmd:
-            run(cmd, env={**os.environ, "VAL_MSG": msg}, timeout=30)
+            rc, out = run(cmd, env={**os.environ, "VAL_MSG": f"{self.cfg['project_name']}: {msg}"[:900]}, timeout=60)
+            if rc != 0:
+                self.log(f"notify_cmd failed (exit {rc}): {out[-200:]}")
+
+    def _wait_memory(self) -> None:
+        """Do not start a session the machine has no memory for (config `min_free_mem_mb`; 0 = off)."""
+        need, waited = self.cfg["min_free_mem_mb"], 0
+        while need and (free := mem_available_mb(self.cfg["meminfo_file"])) is not None and free < need:
+            if waited >= self.cfg["mem_wait_s"]:
+                self.ask(f"Only {free} MB of memory are available (min_free_mem_mb = {need}) after waiting "
+                         f"{waited // 60} min. Free memory on the machine and answer 'continue'.")
+                waited = 0
+                continue
+            if not waited:
+                self.log(f"memory: {free} MB available, {need} MB required; waiting before the next session")
+            self.activity(f"WAITING FOR MEMORY: {free} MB available, {need} MB required")
+            time.sleep(self.cfg["mem_poll_s"])
+            waited += self.cfg["mem_poll_s"]
 
     def checkpoint(self) -> None:
         """Defined pause/stop point: before and after every session and before integration."""
@@ -98,7 +120,7 @@ class Controller:
                      "It is appended to INSTRUCTIONS.md (read by the decider). Answer exactly STOP to stop.\n",
                      encoding="utf-8")
         self.status(f"WAITING FOR YOUR ANSWER: {question}")
-        self.notify(f"{self.cfg['project_name']} needs a decision: {question[:300]}")
+        self.notify(f"needs a decision: {question[:600]}")
         waited = 0
         while waited < self.cfg["max_answer_wait_s"]:
             if (self.pj.ctl / "STOP").exists():
@@ -149,6 +171,7 @@ class Controller:
         """One fresh session. Returns the validated report or {'_error': ...}. Usage-limit waits do not
         count as failures; a missing model falls back once (provider.fallback)."""
         self.checkpoint()
+        self._wait_memory()
         pv = self.cfg["provider"]
         self.seq += 1
         self.runs.mkdir(parents=True, exist_ok=True)
@@ -168,6 +191,7 @@ class Controller:
             if not ok:
                 raise Stop(f"authentication: {det}")
         self.log(f"session {tag} [{model}]")
+        self.activity(f"RUNNING: session {tag} [{model}]")
         t0 = time.time()
         log_path = self.runs / f"{tag}.log"
         out_path = self.runs / f"{tag}.stdout.json"
@@ -906,6 +930,7 @@ class Controller:
                     print(f"[FAIL] {p[1]}: {p[2]}")
                 return EXIT_BLOCKED
             aborts = 0
+            self.notify(f"controller started (core {CORE_VERSION})")
             for _ in range(max_tasks):
                 self.checkpoint()
                 self._wait_foreign()
@@ -925,6 +950,8 @@ class Controller:
                     pm, det = K.post_merge(self.cfg, self.pj, st["task_id"], st.get("merge_sha") or "")
                     if pm in ("RED", "UNKNOWN"):
                         self.log(f"{st['task_id']}: post-merge check {pm} — {det[:300]}")
+                    if pm == "RED":
+                        self.notify(f"main is RED after {st['task_id']}: {det[:300]}")
                 aborts = aborts + 1 if result == "ABORTED" else 0 if result == "DONE" else aborts
                 if aborts >= 2:
                     self.ask(f"Two tasks aborted in a row (last {st['task_id']}; reports in {self.pj.tasks / st['task_id']}). "
@@ -942,10 +969,16 @@ class Controller:
             return EXIT_OK
         except Stop as s:
             self.status(f"STOPPED: {s}")
+            self.notify(f"stopped: {s}")
             return EXIT_OK
         except NeedUser as q:
             self.status(f"STOPPED: no answer to: {q}")
+            self.notify(f"stopped: no answer to: {str(q)[:300]}")
             return EXIT_BLOCKED
+        except Exception as exc:   # a controller defect: say so before dying (a supervisor may restart it)
+            self.status(f"CRASHED: {type(exc).__name__}: {exc}")
+            self.notify(f"controller crashed: {type(exc).__name__}: {str(exc)[:300]}")
+            raise
         finally:
             lock.release()
 
@@ -976,6 +1009,8 @@ def main(argv=None) -> int:
         tid = pj.open_task()
         print(f"core {CORE_VERSION} · project {cfg['project_name']} · active phase {ph['id'] if ph else '(none)'}")
         print(f"open task: {tid} {pj.task_state(tid).get('status') if tid else ''}")
+        held = Lock.holder(pj.state / "controller.lock")
+        print(f"controller: {'running — ' + held if held else 'NOT RUNNING'}")
         st = pj.state / "LAST_STATUS.txt"
         print(st.read_text() if st.exists() else "(no status yet)")
         return EXIT_OK

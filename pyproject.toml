@@ -20,7 +20,7 @@ verified-agent-loop-backup = "verified_agent_loop.__main__:backup_main"
 packages = ["verified_agent_loop"]
 
 [tool.setuptools.package-data]
-verified_agent_loop = ["VERSION", "roles/*.md", "templates/*.json", "templates/*.md"]
+verified_agent_loop = ["VERSION", "roles/*.md", "templates/*.json", "templates/*.md", "templates/*.yml"]
 
 [tool.setuptools.dynamic]
 version = {file = "verified_agent_loop/VERSION"}

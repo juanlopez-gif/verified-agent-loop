@@ -32,8 +32,48 @@ tests while the controller runs (`<state_dir>/controller.lock` shows its pid).
 | `KILL_SESSION` | you | terminate the running session now (SIGINT, then SIGTERM); the task resumes on the next `run` |
 | `MAIN_RED.md` | controller | the post-merge check failed: the Decision Maker must repair main and no phase gate opens. Removed by the next green check; delete it yourself only if the failure was not real |
 
-Checkpoints: before and after every session and before integration. `notify_cmd` (optional) runs with
-`$VAL_MSG` when a decision is needed.
+Checkpoints: before and after every session and before integration.
+
+`LAST_STATUS.txt` says what the controller is doing now (the running session, a wait, a question, why it
+stopped). `status` also says whether a controller is running: a `RUNNING` text with `controller: NOT
+RUNNING` means it died.
+
+## Running unattended
+
+**As a service (Linux).** A controller started from a terminal, an editor or tmux dies with it; the
+out-of-memory handling of the system kills whole process groups. Install it once as a systemd user service:
+
+```sh
+python3 verified_agent_loop/service.py install --name myproject \
+    --exec 'python3 /path/verified_agent_loop/loop.py --config /path/project.json run' \
+    --log ~/myproject_runs/console.log
+python3 verified_agent_loop/service.py start --name myproject      # also: status, stop, uninstall
+```
+
+A crash or a kill is restarted after two minutes, at most five times an hour, and the open task resumes.
+The controller's own exits are not restarted: a `STOP`, a configured stop point, a blocked preflight. The
+service is not enabled at boot; after a reboot you start it. Stop it with the `STOP` file; `service.py stop`
+terminates the running session at once. To survive the end of the desktop session the user needs
+lingering (`loginctl enable-linger`), which is an administrator's decision.
+
+**Notifications.** `notify_cmd` (optional) is a shell command run with the message in `$VAL_MSG` when the
+controller starts, asks, closes a phase, finds main red, stops or crashes. If it fails, the failure is
+logged and the loop goes on. A kill leaves no time to notify: the message you get is the `controller
+started` of the restart.
+
+Through GitHub: copy `templates/notify.workflow.yml` to `.github/workflows/notify.yml` of a repository you
+own and set
+
+```json
+"notify_cmd": "python3 {core}/notify_github.py --repo OWNER/NAME"
+```
+
+The workflow comments on an issue named "Agent loop notifications" as the Actions bot and mentions the
+owner. GitHub then notifies by e-mail and in the mobile app, according to the owner's notification
+settings. Each notification is one short workflow run.
+
+**Memory.** With `min_free_mem_mb` set, the controller does not start a session while less memory is
+available; it waits up to `mem_wait_s` and then asks.
 
 A chat answering for the user explains the question with the task's reports and writes the user's own
 decision to `ANSWER.md`; it does not decide for them.

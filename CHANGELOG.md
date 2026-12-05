@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.5.0 — operating the loop unattended
+
+A controller started from an editor's terminal was killed with the editor by the kernel's out-of-memory
+handling and stayed down for eight hours with nobody told. Nothing here changes contracts or verification.
+
+- **Service** (`service.py`, Linux): installs the controller as a systemd user service with its own process
+  group. A crash or a kill is restarted after two minutes, at most five times an hour; the controller's own
+  exits (0–3) are not. Never enabled at boot.
+- **Notifications**: `notify_cmd` now also runs when the controller starts, stops, crashes, closes a phase
+  or finds main red, not only when it asks. The message carries the project name. A failing command is
+  logged and never stops the loop. `{profile}` and `{core}` are expanded in it.
+- **Notifications through GitHub**: `notify_github.py` plus `templates/notify.workflow.yml`. A workflow
+  comments on an issue as the Actions bot and mentions the owner, so GitHub notifies by e-mail and in the
+  mobile app (a comment made with your own login would not).
+- **Live status**: `LAST_STATUS.txt` names the running session; `status` says whether a controller is
+  running. Before, the file kept the text of the last stop while the loop was working.
+- **Memory**: `min_free_mem_mb` (default 0 = off). Before each session the controller waits while less
+  memory is available (`mem_wait_s`, default 30 min) and then asks. Preflight reports it. Skipped where the
+  system does not report available memory.
+
 ## 1.4.1 — the validation command reports a missing mechanical check without a dry run
 
 - `checks.py <contract.json>` (no `--dry-run`) now also reports a BUGFIX or FEATURE that has no mechanical

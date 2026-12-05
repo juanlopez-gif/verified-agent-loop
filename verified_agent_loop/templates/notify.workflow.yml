@@ -1,0 +1,37 @@
+# Notifications from the agent loop to the repository owner. Copy to .github/workflows/notify.yml.
+# The controller starts it through notify_github.py (config `notify_cmd`). The comment is written by
+# github-actions[bot] with a mention, so GitHub notifies by e-mail and in the mobile app.
+name: notify
+on:
+  workflow_dispatch:
+    inputs:
+      message:
+        description: Notification text
+        required: true
+        type: string
+permissions:
+  issues: write
+concurrency:
+  group: notify
+  cancel-in-progress: false
+jobs:
+  comment:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      OWNER: ${{ github.repository_owner }}
+      MESSAGE: ${{ inputs.message }}
+      TITLE: Agent loop notifications
+    steps:
+      - name: Comment on the notifications issue
+        run: |
+          n=$(gh issue list --state open --search "in:title \"$TITLE\"" --json number,title \
+              --jq "[.[] | select(.title == \"$TITLE\")][0].number // empty")
+          if [ -z "$n" ]; then
+            url=$(gh issue create --title "$TITLE" \
+                  --body "The loop comments here when a phase closes, when it asks, stops or crashes. Keep open.")
+            n=${url##*/}
+          fi
+          printf '@%s %s\n' "$OWNER" "$MESSAGE" | gh issue comment "$n" --body-file -

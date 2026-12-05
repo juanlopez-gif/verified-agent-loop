@@ -93,6 +93,7 @@ DEFAULTS = {
                 "require_failing_check_for": ["BUGFIX", "FEATURE"]},
     "post_merge_check": {"cmd": None, "red_exit": 1, "timeout_s": 3600},
     "min_free_gb": 5,
+    "min_free_mem_mb": 0, "mem_wait_s": 1800, "mem_poll_s": 60, "meminfo_file": "/proc/meminfo",
     "provider": {"kind": "claude", "executable": "claude", "decider_model": "opus", "redesign_model": "opus",
                  "models": {"implementer": {"routine": "sonnet", "hard": "opus", "critical": "opus"},
                             "verifier": {"routine": "opus", "hard": "opus", "critical": "opus"},
@@ -136,6 +137,8 @@ def load_config(path: str) -> dict:
         if not all(isinstance(pc.get(k), str) and pc[k] for k in ("task_regex", "cmd", "why")):
             raise SystemExit("config: required_preconditions entries need task_regex, cmd and why")
         pc["cmd"] = pc["cmd"].replace("{profile}", str(prof))
+    if isinstance(cfg.get("notify_cmd"), str):
+        cfg["notify_cmd"] = cfg["notify_cmd"].replace("{profile}", str(prof)).replace("{core}", str(HERE))
     if cfg["post_merge_check"].get("cmd"):
         cfg["post_merge_check"]["cmd"] = cfg["post_merge_check"]["cmd"].replace("{profile}", str(prof)).replace("{core}", str(HERE))
     return cfg
@@ -253,6 +256,17 @@ def auth_check(cfg: dict, cwd: Path, env: dict | None = None) -> tuple[bool, str
     if helpers:
         return False, f"apiKeyHelper configured in {helpers}: contradicts subscription-only"
     return True, f"{method} (config {cdir})"
+
+
+def mem_available_mb(meminfo: str = "/proc/meminfo") -> int | None:
+    """MemAvailable in MB, or None where the kernel does not report it (the check is then skipped)."""
+    try:
+        for line in Path(meminfo).read_text().splitlines():
+            if line.startswith("MemAvailable:"):
+                return int(line.split()[1]) // 1024
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
 
 
 class Lock:
@@ -419,4 +433,8 @@ def preflight_checks(cfg: dict, essential: bool = False, probe: bool = False) ->
                 not cfg["backup"].get("required_at_start"))
     du = shutil.disk_usage(anc)
     add(du.free >= cfg["min_free_gb"] << 30, f"free disk >= {cfg['min_free_gb']} GB", f"{du.free >> 30} GB")
+    if cfg["min_free_mem_mb"]:
+        mem = mem_available_mb(cfg["meminfo_file"])
+        add(mem is None or mem >= cfg["min_free_mem_mb"], f"available memory >= {cfg['min_free_mem_mb']} MB",
+            "not reported by this system (check skipped)" if mem is None else f"{mem} MB", True)
     return res
