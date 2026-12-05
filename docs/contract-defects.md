@@ -126,3 +126,22 @@ Rules for this file:
 - Resolution: second redesign, which adopts the commit of this task (`adopt_from`, 1.4.0), so the work
   done is kept.
 - Cost: two implementer cycles and one verification. Three contracts so far for this piece of work.
+
+### C9 — a new kind of seeded delay in the simulator (2026-12-05)
+- Task: a feature (FEATURE / HIGH). Result: cycle 1 passed every mechanical check and the full suite, but
+  verification failed on the free-text desired behaviour; in cycle 2 the Implementer reported CONTRACT_DEFECT.
+- Defect (D4, with the shape of D13): the contract required that a failed safe stop never be reported with
+  bookkeeping causes (wrong action link, missing coverage), only physical ones. An existing validator, in a
+  forbidden path, assigns every pending trajectory segment of a checkpoint to every active move without
+  filtering by vehicle. With two moves active in the retained state, which the required semantics make
+  reachable, the validator reports those causes for any choice of pending segments (measured for all four:
+  all, either vehicle only, none). The defect was latent; the new feature made it reachable. The same
+  limitation had been noted in C7 ("allow checkpoints only with at most one active move") but did not reach
+  this contract.
+- Correction proposed by the Implementer: a prior CRITICAL task that fixes the validator, then re-issue the
+  task adopting the cycle-1 commit; or accept the false causes as a known limitation for two or more active
+  moves.
+- Cost: one implementer cycle, one verification and one short cycle. The mechanical checks did not encode
+  the "never" statement; only an adversarial sweep by the Verifier found it (6 of 100 scenarios).
+- Lesson: a limitation found in an earlier contract (C7) should be carried into later contracts on the same
+  component; "never X" statements in the desired behaviour need a mechanical check or an explicit exception.
