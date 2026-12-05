@@ -30,6 +30,7 @@ Rules for this file:
 | D12 | The regression command of the contract runs in a local environment that does not match a clean install (the consumer reported an outdated installed copy of the package being imported by subprocess tests), so the local gate passes while the hosted CI fails; several tasks were closed before anyone looked at the CI | — (found by the Decider, no abort) | Preflight check that the importable package is the checkout under test; optional controller step that reads the CI result of `main` after each merge and blocks the next task when it is red | Done in 1.4.0: `post_merge_check` (with `ci_github.py` for GitHub Actions) marks main red, makes its repair the next task and keeps the phase gate closed. The preflight check that the importable package is the checkout stays with the consumer (`required_preconditions`) |
 | D13 | A new oracle encodes a convention (an identifier format, a naming rule) that contradicts a validator already in the tree, and that validator sits in a path the contract forbids. Both must pass, so no implementation can | C7 | Decider text: before writing an oracle, read the existing validators that the acceptance criteria also call and reuse their conventions. The dry run cannot see this: the check fails on the base as it should. Open |
 | D14 | The desired behaviour states a guarantee for every case ("always ends in a valid safe state") that the domain cannot give in some reachable case, and names no outcome for that case | C8 | Decider text: for every "always" in a contract, name the case where it cannot hold and what the system must report then. Found only by running real scenarios. Open |
+| D15 | The oracle builds its own test data by editing a valid artefact and forgets a derived field (a digest, a signature), so the existing validator rejects the data before the behaviour under test is reached | C9 | Decider text: an oracle that edits an artefact must rebuild it with the project's own writer, or show that its control case passes on the base. A dry run of the control case alone would catch it. Open |
 
 ## Cases
 
@@ -145,3 +146,22 @@ Rules for this file:
   the "never" statement; only an adversarial sweep by the Verifier found it (6 of 100 scenarios).
 - Lesson: a limitation found in an earlier contract (C7) should be carried into later contracts on the same
   component; "never X" statements in the desired behaviour need a mechanical check or an explicit exception.
+
+### C9 — a new kind of disturbance in the simulator (2026-12-05)
+- Task: a feature (FEATURE / HIGH). Result: CONTRACT_DEFECT reported by the Implementer in cycle 1.
+- Defect (D15): one part of the oracle changed a configuration value inside each stored checkpoint and did
+  not recompute the checkpoint's digest. The existing validator rejects a checkpoint whose digest does not
+  match, so the oracle's own "benign" control case could never be accepted.
+- Resolution: redesign with the oracle rebuilding the data correctly; done in one cycle.
+- Cost: one short implementer cycle.
+
+### C10 — a second kind of disturbance, several vehicles (2026-12-05)
+- Task: a feature (FEATURE / HIGH). Result: CONTRACT_DEFECT reported by the Implementer in cycle 2.
+- Defect (D4): the required behaviour could not be reached because of a defect in an existing validator,
+  which the contract listed as forbidden. The validator attributed every pending route segment to each
+  active move, so a correct execution with several vehicles was reported as a linkage error.
+- Resolution: the Decision Maker opened a separate task to correct the validator (CRITICAL, verified on its
+  own), then a redesign that adopted the aborted task's commit and merged the corrected main. Both done.
+- Note: this is the sequence the framework intends. The contract was right to forbid the validator; the
+  defect was that the criterion depended on the validator's bug. The Implementer of C7 had already pointed
+  at this validator behaviour in its report, two tasks earlier, and nobody acted on it then.
