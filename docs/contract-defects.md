@@ -29,6 +29,7 @@ Rules for this file:
 | D11 | The Decider writes a contract that the readiness check rejects for its form (a value outside a closed list, a field with the wrong shape, a block that the task type requires and is missing). Seen five times in two days, twice for the same field. Not an abort: the controller rejects it and the Decider corrects it in a second session | — (readiness rejections, no case) | Put the closed lists and the shape of every field in the Decider role text or the contract template; let the Decider validate its contract with a command before returning it | Done in 1.4.0: the enforced form is generated from the validator into every Decider prompt; `checks.py` validates a contract file on request |
 | D12 | The regression command of the contract runs in a local environment that does not match a clean install (the consumer reported an outdated installed copy of the package being imported by subprocess tests), so the local gate passes while the hosted CI fails; several tasks were closed before anyone looked at the CI | — (found by the Decider, no abort) | Preflight check that the importable package is the checkout under test; optional controller step that reads the CI result of `main` after each merge and blocks the next task when it is red | Done in 1.4.0: `post_merge_check` (with `ci_github.py` for GitHub Actions) marks main red, makes its repair the next task and keeps the phase gate closed. The preflight check that the importable package is the checkout stays with the consumer (`required_preconditions`) |
 | D13 | A new oracle encodes a convention (an identifier format, a naming rule) that contradicts a validator already in the tree, and that validator sits in a path the contract forbids. Both must pass, so no implementation can | C7 | Decider text: before writing an oracle, read the existing validators that the acceptance criteria also call and reuse their conventions. The dry run cannot see this: the check fails on the base as it should. Open |
+| D14 | The desired behaviour states a guarantee for every case ("always ends in a valid safe state") that the domain cannot give in some reachable case, and names no outcome for that case | C8 | Decider text: for every "always" in a contract, name the case where it cannot hold and what the system must report then. Found only by running real scenarios. Open |
 
 ## Cases
 
@@ -112,3 +113,16 @@ Rules for this file:
   machine incident and resumed eight hours later.
 - What 1.4.x did and did not do: the early report (D1) worked. The dry run (D7) cannot detect an
   unsatisfiable oracle; only running the oracle against a candidate implementation can.
+
+### C8 — redesign of C7 (2026-12-05)
+- Task: the redesign of C7, adopting nothing (C7 left no commit). Result: first implementation failed
+  verification on criteria; in cycle 2 the Implementer reported CONTRACT_DEFECT with a reproduction script.
+- Defect (D14): the contract required that every deviation from the plan end in a valid held state, without
+  pre-empting or rescheduling anything already started. With one kind of delay this is impossible: a vehicle
+  already travelling to a single-capacity station must finish its move while the delayed vehicle is still
+  there. The state is invalid at the moment of the deviation, whatever the implementation does.
+- Correction proposed by the Implementer: add the case "the held state is unsafe" to the contract, with its
+  own reported outcome (a failed safe stop with the first incompatible instant, never a crash).
+- Resolution: second redesign, which adopts the commit of this task (`adopt_from`, 1.4.0), so the work
+  done is kept.
+- Cost: two implementer cycles and one verification. Three contracts so far for this piece of work.
