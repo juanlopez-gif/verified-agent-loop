@@ -31,6 +31,7 @@ Rules for this file:
 | D13 | A new oracle encodes a convention (an identifier format, a naming rule) that contradicts a validator already in the tree, and that validator sits in a path the contract forbids. Both must pass, so no implementation can | C7 | Decider text: before writing an oracle, read the existing validators that the acceptance criteria also call and reuse their conventions. The dry run cannot see this: the check fails on the base as it should. Open |
 | D14 | The desired behaviour states a guarantee for every case ("always ends in a valid safe state") that the domain cannot give in some reachable case, and names no outcome for that case | C8 | Decider text: for every "always" in a contract, name the case where it cannot hold and what the system must report then. Found only by running real scenarios. Open |
 | D15 | The oracle builds its own test data by editing a valid artefact and forgets a derived field (a digest, a signature), so the existing validator rejects the data before the behaviour under test is reached | C9 | Decider text: an oracle that edits an artefact must rebuild it with the project's own writer, or show that its control case passes on the base. A dry run of the control case alone would catch it. Open |
+| D16 | The oracle is written from an assumption about the base that nobody checked: an event name that the code never emits, or a scenario that does not finish inside the configured limit even before the change | C11, C12 | Decider text: run the oracle's control cases (the ones that must behave as today) on the base and require them to pass there; only the cases that describe the new behaviour may fail. Could be made a contract field (`control_checks`, PASS on base) checked by the dry run. Open |
 | D16 | An oracle check is false on the base state even where the new feature cannot matter: a helper looks for an event name the system never emits, or a scenario cannot finish within the instance's limits under the existing behaviour. The dry run cannot see it because the whole oracle is expected to fail on the base | C11 | Decider text: run each control case of the oracle (runs where the feature has no effect, the same scenario without the feature) on the base and confirm it passes before issuing the contract. Open |
 
 ## Cases
@@ -181,3 +182,20 @@ Rules for this file:
   Implementer's commit.
 - Correction proposed: fix the event name; use a delay of at most 6 or an instance with a longer horizon.
 - Cost: one implementer cycle (implementation kept on the branch for adoption).
+
+### C11 — cancelling a job during execution (2026-12-05)
+- Task: a feature (FEATURE / CRITICAL). Result: CONTRACT_DEFECT reported by the Implementer in cycle 1.
+- Defect (D16): the oracle's helper looked for an event name that the engine never emits, so every scenario
+  failed, including those required to be identical to the base. A second scenario could not finish inside
+  the instance's time limit with the observation delay it used; it did not finish on the base either.
+- Resolution: redesign with both points corrected; done.
+- Cost: one short implementer cycle.
+
+### C12 — adding a job during execution (2026-12-06)
+- Task: a feature (FEATURE / CRITICAL). Result: CONTRACT_DEFECT reported by the Implementer in cycle 1; all
+  other parts of the oracle passed.
+- Defect (D16): one scenario had to complete inside a time limit that the dispatcher fixed by the same
+  contract cannot meet. The Implementer gave the arithmetic: the last event falls at the sum of durations
+  plus the observation delay times the number of actions, well beyond the limit.
+- Resolution: redesign running that scenario with a larger limit; done.
+- Cost: one implementer cycle (about an hour, because the rest of the work was complete and is adopted).
