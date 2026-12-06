@@ -33,6 +33,7 @@ Rules for this file:
 | D15 | The oracle builds its own test data by editing a valid artefact and forgets a derived field (a digest, a signature), so the existing validator rejects the data before the behaviour under test is reached | C9 | Decider text: an oracle that edits an artefact must rebuild it with the project's own writer, or show that its control case passes on the base. A dry run of the control case alone would catch it. Open |
 | D16 | The oracle is written from an assumption about the base that nobody checked: an event name that the code never emits, or a scenario that does not finish inside the configured limit even before the change | C11, C12 | Decider text: run the oracle's control cases (the ones that must behave as today) on the base and require them to pass there; only the cases that describe the new behaviour may fail. Could be made a contract field (`control_checks`, PASS on base) checked by the dry run. Open |
 | D16 | An oracle check is false on the base state even where the new feature cannot matter: a helper looks for an event name the system never emits, or a scenario cannot finish within the instance's limits under the existing behaviour. The dry run cannot see it because the whole oracle is expected to fail on the base | C11 | Decider text: run each control case of the oracle (runs where the feature has no effect, the same scenario without the feature) on the base and confirm it passes before issuing the contract. Open |
+| D17 | The contract prescribes an existing component as the mechanism for a new behaviour (here a safety check written for another purpose) and the component's built-in assumption makes the acceptance criterion false even in the control case (no disturbance). Nobody ran the prescribed mechanism against the oracle's control case before issuing the contract | C13 | Decider text: when the contract fixes *how* (a named function or check), prototype that mechanism on the oracle's control case first, or state only the property it must guarantee and let the oracle judge. Open |
 
 ## Cases
 
@@ -199,3 +200,17 @@ Rules for this file:
   plus the observation delay times the number of actions, well beyond the limit.
 - Resolution: redesign running that scenario with a larger limit; done.
 - Cost: one implementer cycle (about an hour, because the rest of the work was complete and is adopted).
+
+### C13 — executing a given plan with time shifts only (2026-12-06)
+- Task: a feature (FEATURE / HIGH). Result: CONTRACT_DEFECT reported by the Implementer in cycle 1.
+- Defect (D17): the contract required that, before a movement starts, its route be checked with an existing
+  prefix-safety check. That check assumes every vehicle that is not moving now stays where it is until the
+  horizon. In the plan under test two movements that start together cross, a few ticks later, a place that
+  the other vehicle has already left in the plan; whichever is checked second is rejected, in any order. So
+  even the run with no disturbance cannot reproduce the plan, which the oracle requires (it also requires
+  most disturbed runs to finish). Measured: 0 of 11 runs finished; all ended in an honest, verified hold.
+  The same implementation without the check finishes the undisturbed run identical to the plan, but
+  disturbed runs collide, so some interlock is needed: the prescribed one is too conservative.
+- Correction proposed: an interlock that keeps the plan's own spatial order (an action-dependency graph
+  built from the plan), with the final validator as the judge of geometry.
+- Cost: one implementer cycle; the rest of the work is committed and adoptable.
