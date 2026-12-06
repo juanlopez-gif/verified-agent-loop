@@ -31,6 +31,7 @@ Rules for this file:
 | D13 | A new oracle encodes a convention (an identifier format, a naming rule) that contradicts a validator already in the tree, and that validator sits in a path the contract forbids. Both must pass, so no implementation can | C7 | Decider text: before writing an oracle, read the existing validators that the acceptance criteria also call and reuse their conventions. The dry run cannot see this: the check fails on the base as it should. Open |
 | D14 | The desired behaviour states a guarantee for every case ("always ends in a valid safe state") that the domain cannot give in some reachable case, and names no outcome for that case | C8 | Decider text: for every "always" in a contract, name the case where it cannot hold and what the system must report then. Found only by running real scenarios. Open |
 | D15 | The oracle builds its own test data by editing a valid artefact and forgets a derived field (a digest, a signature), so the existing validator rejects the data before the behaviour under test is reached | C9 | Decider text: an oracle that edits an artefact must rebuild it with the project's own writer, or show that its control case passes on the base. A dry run of the control case alone would catch it. Open |
+| D16 | An oracle check is false on the base state even where the new feature cannot matter: a helper looks for an event name the system never emits, or a scenario cannot finish within the instance's limits under the existing behaviour. The dry run cannot see it because the whole oracle is expected to fail on the base | C11 | Decider text: run each control case of the oracle (runs where the feature has no effect, the same scenario without the feature) on the base and confirm it passes before issuing the contract. Open |
 
 ## Cases
 
@@ -165,3 +166,18 @@ Rules for this file:
 - Note: this is the sequence the framework intends. The contract was right to forbid the validator; the
   defect was that the criterion depended on the validator's bug. The Implementer of C7 had already pointed
   at this validator behaviour in its report, two tasks earlier, and nobody acted on it then.
+
+### C11 — job cancellation in the simulator (2026-12-05)
+- Task: a feature (FEATURE / CRITICAL). Result: CONTRACT_DEFECT reported by the Implementer in cycle 1.
+- Defect (D16), two parts of the same oracle:
+  1. The helper that decides whether a job finished looks for a `COMPLETE` event; the simulator only emits
+     `START` and `END`. Every run fails "the other job does not finish", including the control runs that
+     must be identical to the base run (which has no such event either).
+  2. One scenario asks for a completed run with an observation delay of 8 ticks on an instance with a
+     horizon of 100. Under the existing decision rule (act only after observing the previous completion)
+     the remaining job ends at tick 95 and its last observation arrives at 103, after the horizon. The same
+     scenario without the new feature also fails on the base commit. The largest delay that fits is 6.
+- Evidence: with only those two lines changed in a temporary copy (`END`, delay 6) the oracle passes on the
+  Implementer's commit.
+- Correction proposed: fix the event name; use a delay of at most 6 or an instance with a longer horizon.
+- Cost: one implementer cycle (implementation kept on the branch for adoption).
