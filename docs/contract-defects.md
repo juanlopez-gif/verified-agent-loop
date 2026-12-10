@@ -34,6 +34,7 @@ Rules for this file:
 | D16 | An oracle check is false on the base state even where the new feature cannot matter: a helper looks for an event name the system never emits, or a scenario cannot finish within the instance's limits under the existing behaviour. The dry run cannot see it because the whole oracle is expected to fail on the base | C11, C12 | Decider text: run each control case of the oracle (runs where the feature has no effect, the same scenario without the feature) on the base and confirm it passes before issuing the contract. Could be made a contract field (`control_checks`, PASS on base) checked by the dry run. Open |
 | D17 | The contract prescribes an existing component as the mechanism for a new behaviour (here a safety check written for another purpose) and the component's built-in assumption makes the acceptance criterion false even in the control case (no disturbance). Nobody ran the prescribed mechanism against the oracle's control case before issuing the contract | C13 | Decider text: when the contract fixes *how* (a named function or check), prototype that mechanism on the oracle's control case first, or state only the property it must guarantee and let the oracle judge. Open |
 | D18 | A redesign keeps an oracle's completion target (most disturbed runs must finish) and adds a safety property (never start an atomic move that relies on another agent leaving a place in time) without checking that the oracle's own test data admits both. A structural property of the data (here a cycle in the order in which agents must occupy shared places) makes the two contradict for every implementation | C14 | Decider text: when a contract adds a safety property next to a completion target, check on the oracle's data that at least one schedule satisfies both (for ordering properties, look for a cycle in the required precedences), or name the honest outcome for data that admits none. Open |
+| D19 | An oracle compares orderings after sorting by (start time, identifier). A zero-length action that shares its start with another action is placed by the identifier, not by its physical order, so any delay applied to it changes the computed order although the real order is kept | Order by (start, end, identifier), or check that every pair strictly ordered in the reference stays ordered; run the oracle on the adopted code before issuing the contract |
 
 ## Cases
 
@@ -223,3 +224,19 @@ Rules for this file:
   plan, or use a plan without in-flight rotations, or allow the bet for overlapping manoeuvres and let the
   final validator judge.
 - Cost: one implementer cycle; the interlock is committed and adoptable.
+
+### C15 — the same feature, third contract: the oracle's own ordering was ambiguous (2026-12-10)
+- Task: the redesign of C14 (FEATURE / HIGH), adopting the committed implementation. Result: CONTRACT_DEFECT
+  reported by the Implementer in cycle 1, after seven minutes.
+- Defect (D19): the oracle's "sequences per resource are kept" check sorted actions by (start, id). In the
+  reference plan a zero-length move and a load both start at the same instant on the same vehicle; the
+  identifier put the load first, the physics (and the simulator, which rejects the opposite order) put the
+  move first. A delay on the zero-length move then always changes the computed order. Measured on the
+  adopted commit: every other property passed in all 22 runs; the only failures were this comparison, and
+  with (start, end, id) the difference is empty.
+- Correction proposed: keep the property, fix the tie-break, and run the oracle against the adopted commit
+  before issuing the contract (the code existed, so the oracle could have been validated).
+- Cost: one short implementer session; the fix found on the way (a stationary wait for a delayed
+  zero-length move) is committed and adoptable.
+- Lesson for the framework: three contracts in a row for one feature failed on an oracle that was never
+  run against a real case. When a task adopts existing code, the Decider should run its oracle on that code.
