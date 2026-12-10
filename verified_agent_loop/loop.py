@@ -12,8 +12,9 @@ and SHA reconciliation. It never trusts a role's claims when it can check them.
     python3 loop.py --config project.json preflight [--probe-models]
     python3 loop.py --config project.json run [--max-tasks N]
     python3 loop.py --config project.json status
+    python3 loop.py --config project.json usage [--days N]
 
-Nothing starts automatically. Size limit: 1000 lines (see docs/architecture.md, "Frozen").
+Nothing starts automatically. Size limit: 1100 lines (see docs/architecture.md, "Frozen").
 Linux only (/proc). Standard library only.
 """
 from __future__ import annotations
@@ -36,6 +37,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import checks as K  # noqa: E402
 import contract as C  # noqa: E402
+import records as R  # noqa: E402
 from project import (Lock, NeedUser, Project, Stop, auth_check, foreign_processes, git, load_config,  # noqa: E402
                      mem_available_mb, now, preflight_checks, read_json, run, session_context, sha256_bytes, write_json)
 
@@ -57,6 +59,7 @@ class Controller:
         self.runs = self.pj.state / "runs" / dt.datetime.now().strftime("%Y%m%d_%H%M%S")
         self.seq = 0
         self.limit_waited = 0
+        self.phase_id, self.cur_task = "", ""   # for the session record
 
     # ---------------------------------------------------------------- log / mailbox
     def log(self, msg: str) -> None:
@@ -115,7 +118,9 @@ class Controller:
     def ask(self, question: str) -> str:
         q, a = self.pj.ctl / "QUESTION.md", self.pj.ctl / "ANSWER.md"
         self.pj.ctl.mkdir(parents=True, exist_ok=True)
-        a.unlink(missing_ok=True)
+        if R.load(self.pj)["pending_question"] != question or not q.exists():
+            a.unlink(missing_ok=True)   # an answer written while the controller was down belongs to this question
+        R.save(self.pj, pending_question=question)
         q.write_text(f"# Question from the controller ({now()})\n\n{question}\n\nWrite your answer in {a}.\n"
                      "It is appended to INSTRUCTIONS.md (read by the decider). Answer exactly STOP to stop.\n",
                      encoding="utf-8")
@@ -135,6 +140,7 @@ class Controller:
                 stamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
                 q.rename(hist / f"{stamp}_question.md")
                 a.rename(hist / f"{stamp}_answer.md")
+                R.save(self.pj, pending_question="")
                 self.log(f"ANSWER: {ans[:200]}")
                 if ans.upper() == "STOP":
                     raise Stop("user answered STOP")
@@ -221,6 +227,7 @@ class Controller:
                                                                                if k.startswith("_")}}
         res["_model"] = model
         write_json(self.runs / f"{tag}.result.json", res)
+        R.session(self.pj, self.phase_id, self.cur_task if role != "decider" else "", role, res)
         return res
 
     def _wait(self, proc, timeout: int) -> None:
@@ -257,7 +264,7 @@ class Controller:
         return {**so, **meta} if isinstance(so, dict) else {"_error": "structured_output is not an object", **meta}
 
     def role_session(self, st: dict, role: str, model: str, prompt: str) -> dict:
-        st["in_session"] = role
+        st["in_session"], self.cur_task = role, st["task_id"]
         self.save(st)
         res = self.session(role, model, prompt)
         st["in_session"] = None
@@ -282,7 +289,8 @@ class Controller:
     def decide(self, phase: dict, last: bool) -> dict | None:
         """Decider proposes a contract; the controller validates it and applies the Definition of Ready.
         NOT_READY goes back to the decider without consuming an implementation attempt."""
-        reasons, redesign = [], self._recently_aborted()
+        self._ab = self._last_aborted()   # read once: a NOT_READY below updates another task's state
+        reasons, redesign = [], bool(self._ab)
         for _ in range(3):
             c = self._propose(phase, last, reasons, redesign)
             if c is None:
@@ -320,7 +328,10 @@ class Controller:
             (self.pj.tasks / tid).mkdir(parents=True, exist_ok=True)
             (self.pj.tasks / tid / f"contract.v{c['revision']}.json").write_bytes(raw)   # versioned, immutable
             st["contract_file"] = str(self.pj.tasks / tid / f"contract.v{c['revision']}.json")
+            ab = self._ab
             self.save(st)
+            if ab.get("abort_cause") == "CONTRACT_DEFECT" and ab.get("task_id") != tid:
+                R.redesign(self.pj, ab["task_id"], tid, c.get("adopt_from") == ab["task_id"])
             return st
         self.ask(f"The decider produced no READY contract in 3 attempts for phase {phase['id']}. "
                  f"Last reasons: {'; '.join(reasons)[:800]}")
@@ -337,11 +348,18 @@ class Controller:
         repo = self.pj.repo()
         if repo and (repo / self.cfg["state_doc"]).is_file():
             files.append(f"Project state: {repo / self.cfg['state_doc']}")
+        if (cl := R.checklist(self.pj)):
+            files.append(f"Contract-defect checklist (go through it before returning a contract): {cl}")
+        if (self.pj.state / "contract_defects.jsonl").exists():
+            files.append(f"Contract defects of this project (log): {self.pj.state / 'contract_defects.jsonl'}")
         table = "\n".join(f"  {d.name}: {self.tstate(d.name).get('status')} attempts={self.tstate(d.name).get('impl_attempts', 0)}"
                           for d in sorted(self.pj.tasks.iterdir())) if self.pj.tasks.exists() else "  (none)"
         header = {"PHASE": phase["id"], "PHASE-GATE-TASK": phase["gate_task"], "LAST-PHASE": last,
                   "CONTRACT-DIR": self.pj.tasks / "<task_id>", "REPO": repo or "(none yet)",
-                  "VALIDATE-CMD": f"{sys.executable} {HERE / 'checks.py'} --config {self.cfg['_path']} <contract.json> [--dry-run]"}
+                  "VALIDATE-CMD": f"{sys.executable} {HERE / 'checks.py'} --config {self.cfg['_path']} <contract.json> [--dry-run]",
+                  "DECLARE-BASE": {"always": "every mechanical check must declare on_base", "never": "optional",
+                                   "adopted": "mandatory for every mechanical check of a contract with adopt_from"
+                                   }[self.cfg["dry_run"]["declare_base"]]}
         extra = f"TASK STATUS (controller):\n{table}\n{K.form_summary()}"
         if (ctl / "MAIN_RED.md").exists():
             extra += (f"MAIN IS RED: the post-merge check of the last merge failed (details: {ctl / 'MAIN_RED.md'}). "
@@ -349,7 +367,7 @@ class Controller:
         if reasons:
             extra += "Your previous contract was NOT_READY. Fix exactly these points:\n- " + "\n- ".join(reasons) + "\n"
         if redesign:
-            ab = self._last_aborted()
+            ab = self._ab
             if ab.get("abort_cause") == "CONTRACT_DEFECT":
                 extra += (f"Task {ab['task_id']} was ABORTED because its implementer reported a CONTRACT DEFECT "
                           f"(report: {ab.get('last_fail')}). Read that report and check the claim yourself. If it is "
@@ -422,9 +440,6 @@ class Controller:
             return {}
         states = sorted((self.tstate(d.name) for d in self.pj.tasks.iterdir()), key=lambda t: t.get("updated", ""))
         return states[-1] if states and states[-1].get("status") == "ABORTED" else {}
-
-    def _recently_aborted(self) -> bool:
-        return bool(self._last_aborted())
 
     # ---------------------------------------------------------------- mechanical checks
     def is_doc(self, path: str) -> bool:
@@ -561,6 +576,7 @@ class Controller:
                     f"Implementer report: {im.get('report_path') or '(none)'}\nContract: {st['contract_file']}\n")
                 st["status"], st["abort_cause"] = "ABORTED", "CONTRACT_DEFECT"
                 self.save(st)
+                R.defect(self.pj, st, c, n, im["reason"])
                 self.metrics(st, c, "ABORTED")
                 self.log(f"{tid}: ABORTED in cycle {n} — CONTRACT_DEFECT reported by the implementer: "
                          f"{im['reason'][:300]}")
@@ -933,8 +949,13 @@ class Controller:
                 for p in problems:
                     print(f"[FAIL] {p[1]}: {p[2]}")
                 return EXIT_BLOCKED
-            aborts = 0
+            mem = R.load(self.pj)   # survives a restart: the question being asked and the aborts in a row
+            aborts = mem["aborts"]
             self.notify(f"controller started (core {CORE_VERSION})")
+            if mem["pending_question"]:
+                self.log("a question was pending when the controller stopped: asking it again")
+                self.ask(mem["pending_question"])
+                aborts = R.save(self.pj, aborts=0)["aborts"]
             for _ in range(max_tasks):
                 self.checkpoint()
                 self._wait_foreign()
@@ -942,8 +963,12 @@ class Controller:
                 if phase is None:
                     self.status("All phases closed.")
                     return EXIT_OK
+                self.phase_id = phase["id"]
                 self.sync_check()
                 tid = self.pj.open_task()
+                if not tid and (self.pj.ctl / "STOP_AFTER_TASK").exists():   # between tasks: nothing is cut
+                    (self.pj.ctl / "STOP_AFTER_TASK").unlink()
+                    raise Stop("STOP_AFTER_TASK requested: no task is open")
                 st = self.tstate(tid) if tid else self.decide(phase, last)
                 if st is None:
                     continue
@@ -957,10 +982,11 @@ class Controller:
                     if pm == "RED":
                         self.notify(f"main is RED after {st['task_id']}: {det[:300]}")
                 aborts = aborts + 1 if result == "ABORTED" else 0 if result == "DONE" else aborts
+                R.save(self.pj, aborts=aborts)
                 if aborts >= 2:
                     self.ask(f"Two tasks aborted in a row (last {st['task_id']}; reports in {self.pj.tasks / st['task_id']}). "
                              "Retries without progress must end in diagnosis and redesign: how should we continue?")
-                    aborts = 0
+                    aborts = R.save(self.pj, aborts=0)["aborts"]
                 if result == "DONE" and st["task_id"] == phase["gate_task"]:
                     self.log(f"PHASE CLOSED: {phase['id']}")
                     self.notify(f"phase {phase['id']} closed")
@@ -996,6 +1022,8 @@ def main(argv=None) -> int:
     r = sub.add_parser("run", help="run the four-role cycle")
     r.add_argument("--max-tasks", type=int, default=1000)
     sub.add_parser("status", help="show phase, open task and last status")
+    u = sub.add_parser("usage", help="sessions, tokens and estimated cost per role, model and task")
+    u.add_argument("--days", type=int, default=7)
     a = ap.parse_args(argv)
     cfg = load_config(a.config)
     if a.cmd == "preflight":
@@ -1017,6 +1045,11 @@ def main(argv=None) -> int:
         print(f"controller: {'running — ' + held if held else 'NOT RUNNING'}")
         st = pj.state / "LAST_STATUS.txt"
         print(st.read_text() if st.exists() else "(no status yet)")
+        nd = sum(d.get("event") == "CONTRACT_DEFECT" for d in R.defects(pj))
+        print(f"contract defects recorded: {nd}" + (f" ({pj.state / 'contract_defects.jsonl'})" if nd else ""))
+        return EXIT_OK
+    if a.cmd == "usage":
+        print(R.usage(Project(cfg), a.days))
         return EXIT_OK
     return Controller(cfg, a).loop(a.max_tasks)
 

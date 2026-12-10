@@ -90,7 +90,7 @@ DEFAULTS = {
     "required_preconditions": [],
     "documenter_owned_docs": [],
     "dry_run": {"enabled": True, "timeout_s": 900, "skip_task_types": [],
-                "require_failing_check_for": ["BUGFIX", "FEATURE"]},
+                "require_failing_check_for": ["BUGFIX", "FEATURE"], "declare_base": "adopted"},
     "post_merge_check": {"cmd": None, "red_exit": 1, "timeout_s": 3600},
     "min_free_gb": 5,
     "min_free_mem_mb": 0, "mem_wait_s": 1800, "mem_poll_s": 60, "meminfo_file": "/proc/meminfo",
@@ -123,6 +123,8 @@ def load_config(path: str) -> dict:
     if cfg["provider"].get("kind") != "claude":
         raise SystemExit(f"config: provider.kind {cfg['provider'].get('kind')!r} is not implemented; the only "
                          "implemented provider is 'claude' (Claude Code CLI). See docs/architecture.md, 'Providers'.")
+    if cfg["dry_run"].get("declare_base") not in ("never", "adopted", "always"):
+        raise SystemExit("config: dry_run.declare_base must be 'never', 'adopted' or 'always'")
     prof = p.parent
     cfg["_profile"] = prof
     cfg["_path"] = p

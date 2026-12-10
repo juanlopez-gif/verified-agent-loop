@@ -75,6 +75,15 @@ Maker and costs no implementation attempt. The case log behind each rule is
   mechanical check must fail on the base state **[Checked]**. If all of them already pass, no check tells a
   finished task from an unstarted one. `dry_run.skip_task_types`, `dry_run.timeout_s` and
   `dry_run.enabled` tune it per project.
+- Declared behaviour on the base state **[Checked]**: a mechanical check may say `"on_base": "pass"`, or
+  `"on_base": "fail"` with `"base_output"`, a regex found in its output there (why it fails before the
+  task is done). The dry run rejects a check that passes or fails against its declaration, or that fails
+  without matching `base_output`: a check failing for a reason its author did not expect is usually wrong
+  itself. `dry_run.declare_base` makes the declaration mandatory for contracts with `adopt_from`
+  (default), always or never. What it cannot see: a criterion no implementation can meet for reasons
+  that only appear in the finished behaviour (contract-defects.md, D14, D17, D18).
+- `check_self_tests` **[Checked]**: optional commands of the contract that prove its checks (the oracle
+  rejects an input altered on purpose); run on the base state, a wrong exit code is NOT_READY.
 - `adopt_from` **[Checked]**: a redesigned task may continue from the last commit of an ABORTED task
   instead of redoing its work. The controller checks that the task and commit exist, measures the adopted
   commit against the new scope and budget, and rejects the contract if it already breaks them. The budget

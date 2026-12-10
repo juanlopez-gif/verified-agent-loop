@@ -42,6 +42,12 @@ def form_summary() -> str:
             "- mechanical_checks and preconditions: a list of objects {\"cmd\": \"<shell command>\", "
             "\"expect_exit\": <integer>} (never a list of strings); run with /bin/sh from the root of a "
             "clean worktree of the commit\n"
+            "- a mechanical check may declare what it does on the base state: \"on_base\": \"pass\", or "
+            "\"on_base\": \"fail\" with \"base_output\": \"<regex found in its output there>\" (the reason "
+            "it fails before the task is done). The controller runs it and rejects a contract whose check "
+            "behaves otherwise; DECLARE-BASE in the header says when the declaration is mandatory\n"
+            "- check_self_tests (optional): [{\"cmd\", \"expect_exit\"}] that prove the checks themselves, "
+            "run on the base state (e.g. the oracle rejects a deliberately wrong input: expect_exit 1)\n"
             "- acceptance_criteria: a list of {\"id\", \"statement\", \"check\"}\n"
             f"- complexity_budget: non-negative integers for {', '.join(C.BUDGET_KEYS)}\n"
             "- resource_limits.max_cycles: 1..3; revision: integer >= 1 (revision_reason when > 1)\n"
@@ -54,7 +60,7 @@ def form_summary() -> str:
 
 # --------------------------------------------------------------------------- static lint
 def commands(c: dict) -> list[tuple[str, dict]]:
-    return [(f"{k}[{i}]", m) for k in ("preconditions", "mechanical_checks")
+    return [(f"{k}[{i}]", m) for k in ("preconditions", "mechanical_checks", "check_self_tests")
             for i, m in enumerate(c.get(k) or []) if isinstance(m, dict) and isinstance(m.get("cmd"), str)]
 
 
@@ -163,6 +169,25 @@ def missing_check(cfg: dict, c: dict) -> list[str]:
             "and passes when the task is done (the controller runs it before and after)"]
 
 
+def base_mismatch(m: dict, cls: str, out: str, required: bool) -> str:
+    """Compare what a check did on the base state with what the contract says it does there. A check that
+    fails before the task is done must fail for the reason the decider gives (`base_output`): a check that
+    fails for another reason is testing something else, usually itself."""
+    if cls not in ("PASSES_ALREADY", "FAILS_ON_BASE"):
+        return ""   # could not run or timed out: nothing to compare
+    exp, did = m.get("on_base"), "passes" if cls == "PASSES_ALREADY" else "fails"
+    if exp is None:
+        return (f"does not declare `on_base` (it {did} on the base state): say \"pass\", or \"fail\" with the "
+                "`base_output` regex that names why it fails before the task is done") if required else ""
+    if exp != did[:4]:
+        return f"is declared on_base={exp!r} but it {did} on the base state"
+    if exp == "fail" and not re.search(m["base_output"], out, re.M):
+        return (f"fails on the base state, but not for the declared reason: its output does not match "
+                f"base_output {m['base_output']!r}. Read the output: either the check is defective or the "
+                "declaration is")
+    return ""
+
+
 def dry_run(cfg: dict, pj: Project, c: dict, tdir: Path, start: str = "") -> list[str]:
     """Run every mechanical check once on the base state (a clean temporary worktree of main, or of the
     adopted commit), before any implementer session. Recorded in <task>/dry_run.json for the implementer.
@@ -175,7 +200,8 @@ def dry_run(cfg: dict, pj: Project, c: dict, tdir: Path, start: str = "") -> lis
     need_fail = c["task_type"] in dr["require_failing_check_for"]
     if not checks:
         return missing_check(cfg, c)
-    repo, reasons, rows = pj.repo(), [], []
+    repo, reasons, rows, tests = pj.repo(), [], [], []
+    need_decl = dr["declare_base"] == "always" or (dr["declare_base"] == "adopted" and bool(start))
     tmp = Path(tempfile.mkdtemp(prefix="val-dry-"))
     try:
         cwd = Path.home()
@@ -197,6 +223,18 @@ def dry_run(cfg: dict, pj: Project, c: dict, tdir: Path, start: str = "") -> lis
             else:
                 cls = "PASSES_ALREADY" if rc == want else "FAILS_ON_BASE"
             rows.append({"cmd": m["cmd"], "expect_exit": want, "exit": rc, "class": cls, "output_tail": out[-600:]})
+            why = base_mismatch(m, cls, out, need_decl)
+            if why:
+                rows[-1]["declared"] = "MISMATCH"
+                reasons.append(f"mechanical_checks[{i}] {why} (exit {rc}; output ends: {out[-300:]!r})")
+            elif m.get("on_base") and cls in ("PASSES_ALREADY", "FAILS_ON_BASE"):
+                rows[-1]["declared"] = "AS_DECLARED"
+        for i, m in enumerate(c.get("check_self_tests") or []):
+            rc, out = run(m["cmd"], cwd=cwd, timeout=dr["timeout_s"])
+            tests.append({"cmd": m["cmd"], "expect_exit": m.get("expect_exit", 0), "exit": rc, "output_tail": out[-600:]})
+            if rc != m.get("expect_exit", 0):
+                reasons.append(f"check_self_tests[{i}] exits {rc}, expected {m.get('expect_exit', 0)}: the contract's "
+                               f"own proof of its checks fails on the base state (output ends: {out[-300:]!r})")
     finally:
         if repo:
             git(repo, "worktree", "remove", "--force", str(tmp / "wt"))
@@ -206,7 +244,7 @@ def dry_run(cfg: dict, pj: Project, c: dict, tdir: Path, start: str = "") -> lis
                        f"them tells a finished {c['task_type']} from an unstarted one: add a check that fails now "
                        "and passes when the task is done")
     write_json(tdir / "dry_run.json", {"at": now(), "base": start or "main", "task_type": c["task_type"],
-                                       "accepted": not reasons, "checks": rows})
+                                       "accepted": not reasons, "checks": rows, "self_tests": tests})
     return reasons
 
 

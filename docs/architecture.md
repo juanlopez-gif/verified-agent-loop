@@ -115,5 +115,5 @@ another one once.
 ## Frozen
 
 The architecture is frozen at 1.x. It changes only with evidence from real tasks, a reproducible case
-or a metric showing a problem — not because it "could be better". `loop.py` stays at most 1000 lines and
+or a metric showing a problem — not because it "could be better". `loop.py` stays at most 1100 lines and
 is not extended with identities, receipts, leases or agent authentication.

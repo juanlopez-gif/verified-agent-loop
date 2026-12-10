@@ -29,10 +29,22 @@ tests while the controller runs (`<state_dir>/controller.lock` shows its pid).
 | `INSTRUCTIONS.md` | you / controller | read by the Decision Maker before every task; overrides the phase plan, never the project's absolute prohibitions. `OVERRIDE-DEPENDENCY: <task>` authorises one dependency exception |
 | `PAUSE` | you | wait at the next checkpoint until removed |
 | `STOP` | you | stop at the next checkpoint (the running session finishes first) |
+| `STOP_AFTER_TASK` | you | stop when no task is open: the task in progress is finished (verified, documented, merged) and the next one is not started. Use it to install a new version |
 | `KILL_SESSION` | you | terminate the running session now (SIGINT, then SIGTERM); the task resumes on the next `run` |
 | `MAIN_RED.md` | controller | the post-merge check failed: the Decision Maker must repair main and no phase gate opens. Removed by the next green check; delete it yourself only if the failure was not real |
 
 Checkpoints: before and after every session and before integration.
+
+A question that is waiting when the controller stops (a `STOP`, a crash, no answer in time) is kept in
+`<state_dir>/controller.json` and asked again when it starts; an answer written to `ANSWER.md` while it
+was down is used. The count of consecutive aborted tasks is kept there too.
+
+`python3 verified_agent_loop/loop.py --config project.json usage [--days N]` adds up the sessions recorded
+in `<state_dir>/sessions.jsonl`: sessions, hours, tokens and the CLI's cost estimate per role and model,
+and the most expensive tasks. On a subscription the cost is an indicator of where the allowance goes.
+
+`<state_dir>/contract_defects.jsonl` is the controller's own log of contract defects: one line when an
+implementer reports one, one when a redesigned task follows. `status` prints the count.
 
 `LAST_STATUS.txt` says what the controller is doing now (the running session, a wait, a question, why it
 stopped). `status` also says whether a controller is running: a `RUNNING` text with `controller: NOT

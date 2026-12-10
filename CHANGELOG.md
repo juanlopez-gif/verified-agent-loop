@@ -1,5 +1,38 @@
 # Changelog
 
+## 1.6.0 — checks proved before the contract is issued; records that survive a restart
+
+Three contracts in a row for one feature were aborted in their first cycle. In the third the code already
+existed (adopted from the second) and passed everything except one comparison that the contract's own
+oracle computed wrongly; nobody had run the oracle against that code. The same day a question from the
+controller was lost because the controller was restarted while it waited.
+
+- **A check says what it does on the base state.** A mechanical check may carry `"on_base": "pass"`, or
+  `"on_base": "fail"` with `"base_output"`, a regex found in its output there: the reason it fails before
+  the task is done. The dry run compares. A check that passes or fails against its declaration, or fails
+  for another reason, makes the contract NOT_READY before any implementer session. `dry_run.declare_base`
+  says when the declaration is mandatory: `adopted` (default: for a contract with `adopt_from`, where the
+  code exists and the check can be run against it), `always` or `never`.
+- **`check_self_tests`** (contract, optional): commands that prove the checks themselves, such as the
+  oracle rejecting an input altered on purpose. Run on the base state; a wrong exit code is NOT_READY.
+- **The decider gets the known defect patterns.** The pattern table of `docs/contract-defects.md` is
+  extracted to `<state_dir>/CONTRACT_CHECKLIST.md` and named in the decider's file list.
+- **The controller records contract defects itself**: `<state_dir>/contract_defects.jsonl`, one line per
+  defect reported (task, cycle, reason, report, commit) and one per redesign that followed. `status`
+  prints the count; the decider is given the file.
+- **A pending question survives a restart.** The question and the count of consecutive aborts are kept in
+  `<state_dir>/controller.json`. A controller that starts with a question pending asks it again, and an
+  answer written while it was down is used. Before, the question was dropped and the answer deleted.
+  Change of behaviour: restarting no longer counts as an answer. A controller that stopped on a question
+  (push rejected, precondition failed) asks it again after the cause is fixed; answer `continue`.
+- **Usage**: every session is recorded in `<state_dir>/sessions.jsonl` (task, role, model, tokens,
+  estimated cost, duration); `loop.py usage [--days N]` adds them up per role and model and lists the most
+  expensive tasks.
+- **`STOP_AFTER_TASK`** (mailbox): stop when no task is open, so that nothing is cut. `STOP` still stops
+  after the running session.
+- Fixed: after a NOT_READY, the next message to the decider about an aborted task named "Task None".
+- `loop.py` is 1056 lines; the stated limit moves from 1000 to 1100. The new records live in `records.py`.
+
 ## 1.5.2 — role sessions do not share the user's memory
 
 - Role sessions are started with Claude Code's auto memory disabled (`CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`).

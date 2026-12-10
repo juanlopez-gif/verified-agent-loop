@@ -202,6 +202,7 @@ class PostMerge(unittest.TestCase):
         self.assertIn("MAIN IS RED", (e.tmp / "fake" / "prompts.log").read_text())
         self.assertFalse((e.tmp / "state/tasks/P1-GATE/contract.v1.json").exists())
         green.write_text("")                                                    # the repair makes the check pass
+        e.answer()
         rc, out = e.run("run")
         self.assertEqual(e.state("P1-FIX")["status"], "DONE", out)
         self.assertFalse(flag.exists())

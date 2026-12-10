@@ -81,6 +81,10 @@ class Env:
                            capture_output=True, text=True, timeout=timeout, env={**self.env, **(extra_env or {})})
         return p.returncode, p.stdout + p.stderr
 
+    def answer(self, text="continue"):
+        """Answer the question the controller left pending (it asks it again when it starts)."""
+        (self.tmp / "state" / "control" / "ANSWER.md").write_text(text + "\n")
+
     def state(self, tid):
         return json.loads((self.tmp / "state" / "tasks" / tid / "state.json").read_text())
 

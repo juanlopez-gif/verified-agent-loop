@@ -230,6 +230,7 @@ class Integration(unittest.TestCase):
         self.assertEqual(st["status"], "PUBLISHING", out)
         self.assertEqual(e.git("rev-parse", "main"), st["merge_sha"])
         hook.unlink()
+        e.answer()
         rc, out = e.run("run")
         self.assertEqual(e.state("P1-T01")["status"], "DONE", out)
         self.assertEqual(e.git("rev-parse", "main", cwd=e.remote), e.git("rev-parse", "main"))

@@ -32,7 +32,8 @@ Unknown `contract_schema_version` values are rejected **[Checked]**. Required fi
 | `stop_conditions`, `deliverables` | lists |
 | `recovery` | `on_interruption`, `rollback` |
 | `preconditions` (optional) | `[{cmd, expect_exit}]` run by the controller before every implementer launch |
-| `mechanical_checks` | `[{cmd, expect_exit}]` run by the controller with `/bin/sh` from a clean worktree: once on the base state before the implementer starts (dry run) and again on the verified commit. Required for OPERATIONS; for BUGFIX and FEATURE at least one must fail on the base state (configurable) |
+| `check_self_tests` | optional `[{cmd, expect_exit}]` that prove the checks themselves (an oracle accepts a correct case, rejects one altered on purpose); run once on the base state, a wrong exit code is NOT_READY |
+| `mechanical_checks` | `[{cmd, expect_exit, on_base?, base_output?}]` run by the controller with `/bin/sh` from a clean worktree: once on the base state before the implementer starts (dry run) and again on the verified commit. Required for OPERATIONS; for BUGFIX and FEATURE at least one must fail on the base state (configurable) |
 | `adopt_from` (optional) | id of an ABORTED task whose last commit this task continues from |
 
 Validate a contract exactly as the controller will, before returning it:

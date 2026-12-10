@@ -209,6 +209,23 @@ def _type_rules(c: dict, s: dict, code_globs: list[str], doc_globs: list[str]) -
     if mc is not None and t != "OPERATIONS" and not (isinstance(mc, list) and all(
             isinstance(m, dict) and _is_str(m.get("cmd")) for m in mc)):
         e.append("mechanical_checks must be a list of {cmd, expect_exit}")
+    for i, m in enumerate(mc if isinstance(mc, list) else []):
+        if not isinstance(m, dict) or m.get("on_base") is None:
+            continue
+        if m["on_base"] not in ("pass", "fail"):
+            e.append(f"mechanical_checks[{i}].on_base must be \"pass\" or \"fail\"")
+        elif m["on_base"] == "fail":
+            try:
+                ok = _is_str(m.get("base_output")) and bool(re.compile(m["base_output"]))
+            except re.error:
+                ok = False
+            if not ok:
+                e.append(f"mechanical_checks[{i}]: on_base \"fail\" needs base_output, a valid regex found in "
+                         "the check's output on the base state (why it fails before the task is done)")
+    st = c.get("check_self_tests")
+    if st is not None and not (isinstance(st, list) and all(
+            isinstance(m, dict) and _is_str(m.get("cmd")) and isinstance(m.get("expect_exit", 0), int) for m in st)):
+        e.append("check_self_tests must be a list of {cmd, expect_exit}")
     return e
 
 

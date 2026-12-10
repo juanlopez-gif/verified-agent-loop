@@ -62,6 +62,7 @@
     "rollback": "revert the merge commit through a ROLLBACK task"
   },
   "mechanical_checks": [
-    {"cmd": "python3 -m unittest tests.test_orders", "expect_exit": 0}
+    {"cmd": "python3 -m unittest tests.test_orders", "expect_exit": 0,
+     "on_base": "fail", "base_output": "No module named 'tests.test_orders'"}
   ]
 }
