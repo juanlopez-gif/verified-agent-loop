@@ -34,6 +34,7 @@ Rules for this file:
 | D16 | The oracle is written from an assumption about the base that nobody checked: an event name that the code never emits, or a scenario that does not finish inside the configured limit even before the change | C11, C12 | Decider text: run the oracle's control cases (the ones that must behave as today) on the base and require them to pass there; only the cases that describe the new behaviour may fail. Could be made a contract field (`control_checks`, PASS on base) checked by the dry run. Open |
 | D16 | An oracle check is false on the base state even where the new feature cannot matter: a helper looks for an event name the system never emits, or a scenario cannot finish within the instance's limits under the existing behaviour. The dry run cannot see it because the whole oracle is expected to fail on the base | C11 | Decider text: run each control case of the oracle (runs where the feature has no effect, the same scenario without the feature) on the base and confirm it passes before issuing the contract. Open |
 | D17 | The contract prescribes an existing component as the mechanism for a new behaviour (here a safety check written for another purpose) and the component's built-in assumption makes the acceptance criterion false even in the control case (no disturbance). Nobody ran the prescribed mechanism against the oracle's control case before issuing the contract | C13 | Decider text: when the contract fixes *how* (a named function or check), prototype that mechanism on the oracle's control case first, or state only the property it must guarantee and let the oracle judge. Open |
+| D18 | A redesign keeps an oracle's completion target (most disturbed runs must finish) and adds a safety property (never start an atomic move that relies on another agent leaving a place in time) without checking that the oracle's own test data admits both. A structural property of the data (here a cycle in the order in which agents must occupy shared places) makes the two contradict for every implementation | C14 | Decider text: when a contract adds a safety property next to a completion target, check on the oracle's data that at least one schedule satisfies both (for ordering properties, look for a cycle in the required precedences), or name the honest outcome for data that admits none. Open |
 
 ## Cases
 
@@ -214,3 +215,19 @@ Rules for this file:
 - Correction proposed: an interlock that keeps the plan's own spatial order (an action-dependency graph
   built from the plan), with the final validator as the judge of geometry.
 - Cost: one implementer cycle; the rest of the work is committed and adoptable.
+
+### C14 — the same feature, redesigned with an order-keeping interlock (2026-12-10)
+- Task: the redesign of C13 (FEATURE / HIGH). Result: CONTRACT_DEFECT reported by the Implementer in cycle 1.
+- Defect (D18): the new contract kept the oracle of C13 (all single-disturbance runs and most combined runs
+  must finish) and replaced the prescribed check with two properties: keep the plan's order of occupation of
+  shared places, and never start an atomic move that relies on another agent leaving a place in time when
+  durations are uncertain. In the plan under test four agents rotate through three shared places while in
+  flight, each one setting off towards a place that another still holds. With those two properties every
+  move in the rotation must wait for the previous holder to leave, and the waits form a cycle that contains
+  a strict step. A short script that reads only the plan finds the cycle. So no implementation can finish a
+  disturbed run. Measured with an implementation of both properties: the undisturbed run reproduces the
+  plan; 11 of 11 disturbed runs stop at the same four-agent cycle in an honest, verified hold.
+- Correction proposed: keep the safety property and make the honest hold the expected outcome for this
+  plan, or use a plan without in-flight rotations, or allow the bet for overlapping manoeuvres and let the
+  final validator judge.
+- Cost: one implementer cycle; the interlock is committed and adoptable.
