@@ -51,6 +51,7 @@ def log_context(kind):
         Path(os.environ["FAKE_STATE"]).mkdir(parents=True, exist_ok=True)
         with (Path(os.environ["FAKE_STATE"]) / "context.log").open("a") as fh:
             fh.write(json.dumps({"kind": kind, "cwd": os.getcwd(),
+                                 "auto_memory_off": os.environ.get("CLAUDE_CODE_DISABLE_AUTO_MEMORY"),
                                  "api_vars": sorted(k for k in os.environ if k.startswith("ANTHROPIC_"))}) + "\n")
 
 

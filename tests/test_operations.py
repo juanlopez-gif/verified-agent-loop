@@ -142,6 +142,21 @@ class Memory(unittest.TestCase):
         self.assertRegex(out, r"\[PENDING\] available memory >= 2000 MB: 500 MB")
 
 
+class Independence(unittest.TestCase):
+    def test_role_sessions_do_not_use_the_users_memory_unless_configured(self):
+        e = Env()
+        e.scenario()
+        rc, log = e.run("run")
+        roles = [c for c in e.contexts() if c["kind"] in ("decider", "implementer", "verifier", "documenter")]
+        self.assertEqual(rc, 0, log)
+        self.assertEqual({c["kind"] for c in roles}, {"decider", "implementer", "verifier", "documenter"})
+        self.assertEqual({c["auto_memory_off"] for c in roles}, {"1"})
+        e2 = Env(provider={"user_memory": True})
+        e2.scenario()
+        e2.run("run", extra_env={"CLAUDE_CODE_DISABLE_AUTO_MEMORY": ""})
+        self.assertNotIn("1", {c["auto_memory_off"] for c in e2.contexts() if c["kind"] == "decider"})
+
+
 class Service(unittest.TestCase):
     def test_unit_restarts_crashes_but_not_the_controllers_own_exits_and_is_not_enabled(self):
         u = service.render("demo", 'python3 loop.py --config "/a b/p.json" run', "/var/log/x.log",

@@ -62,6 +62,7 @@ objects are deep-merged with the defaults in `verified_agent_loop/project.py`.
 | `required_preconditions` | `[{task_regex, cmd, expect_exit, why}]` run before every implementer launch of matching tasks (`{profile}` allowed in `cmd`) | `[]` |
 | `provider` | `executable`, `decider_model`, `redesign_model`, `models.<role>.<complexity>`, `fallback`, `max_usd_per_session.<role>`, `accepted_auth_methods`, timeouts | Claude aliases `opus`/`sonnet`; auth `["claude.ai"]` |
 | `notify_cmd` | shell command run with `$VAL_MSG` on start, question, phase close, red main, stop and crash (see operations.md) | none |
+| `provider.user_memory` | let role sessions read and write the user's Claude Code auto memory for the project | false |
 | `min_free_mem_mb`, `mem_wait_s` | memory that must be available before a session starts; wait before asking | 0 (off), 30 min |
 | `max_answer_wait_s`, `foreign_wait_s`, `min_free_gb` | waits and disk check | 7 d, 6 h, 5 |
 

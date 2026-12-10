@@ -100,7 +100,7 @@ DEFAULTS = {
                             "documenter": {"routine": "sonnet", "hard": "sonnet", "critical": "sonnet"}},
                  "fallback": {}, "max_usd_per_session": {}, "session_timeout_s": 14400,
                  "accepted_auth_methods": ["claude.ai"],
-                 "limit_wait_s": 1800, "max_limit_wait_s": 86400},
+                 "limit_wait_s": 1800, "max_limit_wait_s": 86400, "user_memory": False},
     "max_answer_wait_s": 604800, "foreign_wait_s": 21600,
 }
 
@@ -225,7 +225,12 @@ def session_context(cfg: dict) -> tuple[Path, dict]:
     """The single (cwd, env) used for every Claude Code process of a project: the authentication check,
     the model probes and the role sessions. Keeping them identical means the login that was checked is
     the login that is used (project-scoped settings live under the working directory)."""
-    return (Project(cfg).repo() or Path.home()), session_env()
+    env = session_env()
+    if not cfg["provider"].get("user_memory"):
+        # A role session is independent: it neither reads nor writes the notes that the user's own
+        # interactive sessions keep for this project (Claude Code auto memory).
+        env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"
+    return (Project(cfg).repo() or Path.home()), env
 
 
 def auth_check(cfg: dict, cwd: Path, env: dict | None = None) -> tuple[bool, str]:

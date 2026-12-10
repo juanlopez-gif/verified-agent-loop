@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.5.2 — role sessions do not share the user's memory
+
+- Role sessions are started with Claude Code's auto memory disabled (`CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`).
+  Before, a session launched in the project's repository loaded and wrote the same per-project notes as
+  the user's interactive sessions there: roles followed notes written for the user's own assistant (one
+  committed and pushed to another repository in the middle of a task) and added notes of their own.
+  Project rules and `CLAUDE.md` are still loaded. `provider.user_memory: true` restores the old behaviour.
+
 ## 1.5.1 — a usage-limit wait is announced
 
 - When a session hits the provider's usage limit the controller notifies once (`notify_cmd`), with the
