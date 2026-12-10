@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.5.1 — a usage-limit wait is announced
+
+- When a session hits the provider's usage limit the controller notifies once (`notify_cmd`), with the
+  provider's own message, which carries the reset time, and `LAST_STATUS.txt` shows the wait. Before, the
+  loop waited in silence for `max_limit_wait_s` and only then asked. For a weekly limit set
+  `provider.max_limit_wait_s` above seven days so the loop resumes by itself when the limit resets.
+
 ## 1.5.0 — operating the loop unattended
 
 A controller started from an editor's terminal was killed with the editor by the kernel's out-of-memory

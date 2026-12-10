@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from helpers import CORE, Env  # noqa: E402
+from helpers import CORE, GATE, Env  # noqa: E402
 
 sys.path.insert(0, str(CORE))
 import project  # noqa: E402
@@ -45,6 +45,20 @@ class Notifications(unittest.TestCase):
         rc, log = e.run("run")
         self.assertEqual(rc, 0, log)
         self.assertIn("demo: stopped: STOP requested", out.read_text().splitlines())
+
+    def test_a_usage_limit_wait_is_notified_once_and_the_loop_goes_on(self):
+        e = Env(provider={"limit_wait_s": 1, "max_limit_wait_s": 60})
+        out = e.tmp / "notified.txt"
+        e.cfg["notify_cmd"] = f'printf "%s\\n" "$VAL_MSG" >> {out}'
+        e.write_cfg()
+        limit = {"error": "You've hit your weekly limit · resets Dec 10, 7am"}
+        e.scenario(decider=[limit, limit, {}, GATE])
+        rc, log = e.run("run")
+        said = [x for x in out.read_text().splitlines() if "usage limit reached" in x]
+        self.assertEqual(rc, 0, log)
+        self.assertEqual(len(said), 1, said)
+        self.assertIn("resets Dec 10, 7am", said[0])
+        self.assertEqual(e.state("P1-GATE")["status"], "DONE", log)
 
     def test_a_failing_notify_command_is_logged_and_does_not_stop_the_loop(self):
         e = Env(notify_cmd="exit 7")

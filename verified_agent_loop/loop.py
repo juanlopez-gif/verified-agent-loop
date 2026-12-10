@@ -202,6 +202,10 @@ class Controller:
         res = self._parse(out, log_path)
         res["_seconds"] = round(time.time() - t0, 1)
         if res.get("_limit") and self.limit_waited < pv["max_limit_wait_s"]:
+            if not self.limit_waited:   # say it once per wait, with the provider's own words (they give the reset time)
+                self.notify(f"usage limit reached, waiting and retrying every {pv['limit_wait_s'] // 60} min for up to "
+                            f"{pv['max_limit_wait_s'] // 3600} h: {res['_error'][:300]}")
+            self.activity(f"WAITING FOR THE USAGE LIMIT (waited {self.limit_waited // 60} min): {res['_error'][:300]}")
             self.limit_waited += pv["limit_wait_s"]
             self.log(f"{role}: subscription usage limit; waiting {pv['limit_wait_s'] // 60} min (no extra credit)")
             time.sleep(pv["limit_wait_s"])
