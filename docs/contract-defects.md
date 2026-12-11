@@ -35,6 +35,7 @@ Rules for this file:
 | D17 | The contract prescribes an existing component as the mechanism for a new behaviour (here a safety check written for another purpose) and the component's built-in assumption makes the acceptance criterion false even in the control case (no disturbance). Nobody ran the prescribed mechanism against the oracle's control case before issuing the contract | C13 | Decider text: when the contract fixes *how* (a named function or check), prototype that mechanism on the oracle's control case first, or state only the property it must guarantee and let the oracle judge. Open |
 | D18 | A redesign keeps an oracle's completion target (most disturbed runs must finish) and adds a safety property (never start an atomic move that relies on another agent leaving a place in time) without checking that the oracle's own test data admits both. A structural property of the data (here a cycle in the order in which agents must occupy shared places) makes the two contradict for every implementation | C14 | Decider text: when a contract adds a safety property next to a completion target, check on the oracle's data that at least one schedule satisfies both (for ordering properties, look for a cycle in the required precedences), or name the honest outcome for data that admits none. Open |
 | D19 | An oracle compares orderings after sorting by (start time, identifier). A zero-length action that shares its start with another action is placed by the identifier, not by its physical order, so any delay applied to it changes the computed order although the real order is kept. The code the task adopted existed, and the oracle was never run against it | C15 | Order by (start, end, identifier), or check that every pair strictly ordered in the reference stays ordered. Run the oracle on the adopted code before issuing the contract | Done in 1.6.0: with `adopt_from` every mechanical check declares what it does on the adopted commit (`on_base`, `base_output`) and the dry run rejects a check that behaves otherwise |
+| D20 | The complexity budget forbids something the same contract requires: the budget says no new command-line option, while a required change and a mechanical check both need a new script to accept one. The controller's budget check rejects every correct implementation | C16 | Decider text and checklist: after writing the checks, read each budget line against the required changes and the check commands (every option a check passes to a new file is a new option). At readiness, warn when a zero budget meets a check command that passes an option to a file that does not exist on the base | Open (the checklist reaches the Decider from 1.6.0) |
 
 ## Cases
 
@@ -240,3 +241,18 @@ Rules for this file:
   zero-length move) is committed and adoptable.
 - Lesson for the framework: three contracts in a row for one feature failed on an oracle that was never
   run against a real case. When a task adopts existing code, the Decider should run its oracle on that code.
+
+### C16 — a checker for a new kind of final state: the budget contradicted the required interface (2026-12-11)
+- Task: an independent checker plus a small command-line tool (FEATURE / CRITICAL). Result: one mechanical
+  FAIL (budget) in cycle 1, then CONTRACT_DEFECT reported by the Implementer in cycle 2, after one minute.
+- Defect (D20): `complexity_budget.max_new_cli_flags` was 0, while a required change and the first
+  mechanical check both needed the new tool to accept one option (the Decider's own oracle called it with
+  that option). The controller counts options with the project's regular expression, found 1 > 0 and
+  rejected an implementation that met every criterion.
+- Correction: redesign with the budget set to what the contract itself requires, adopting the committed
+  work. The redesign was issued four minutes later.
+- Cost: one implementer session of 23 minutes whose work was adopted, plus one minute; no verifier session.
+- Lesson for the framework: D8 was a budget written without knowing how it is measured; this one is a
+  budget not read against the rest of the same contract. Both are caught only after the implementation
+  exists. A readiness warning (zero budget against an option passed by a check to a new file) would catch
+  it before the first session.
