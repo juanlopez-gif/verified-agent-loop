@@ -310,3 +310,26 @@ Rules for this file:
   "run each precondition once before issuing" — the Decider ran it, but from the repository. The dry run
   must execute preconditions itself, with the controller's own working directory and environment, and
   reject the contract when they fail. The role prompt should also state where preconditions run.
+
+### C20 — a new validation rule with a small data file: a budget against a required line, and a precondition true only once (2026-12-12)
+- Task: a pure validation function plus a small packaged data file (FEATURE / CRITICAL). Result: mechanical
+  FAIL (budget) in cycle 1; cycle 2 never started because a precondition failed; the controller asked the
+  operator. First defective contract under core 1.6.0.
+- Defect 1 (D20 again): `max_new_dependencies` was 0 while a required change asked for the data file to be
+  declared in the packaging file, "adding lines only". The controller counts every non-empty line added to
+  a dependency file as one new dependency, so two packaging lines measured 2 > 0. No dependency was added.
+- Defect 2 (D24): the precondition included "the file this task creates does not exist". Preconditions run
+  before every Implementer launch, and after cycle 1 the repository is on the task branch with that file
+  committed. The check is true exactly once. The base-state dry run of 1.6.0 could not see it: on the base
+  the precondition passes.
+- Why it could not be answered: as in C17 and C19. Manual ABORTED (CONTRACT_DEFECT) with a report, the
+  pending question cleared in the controller state, one line added to the defect log by hand, restart.
+- Correction: redesign adopting the committed work, with the budget covering the required lines and
+  preconditions that stay true in every cycle.
+- Cost: one implementer session whose work is adopted; ten minutes of operator time and one restart.
+- Lesson for the framework: (1) three unstartable preconditions in sixteen hours (C17, C19, C20) and three
+  manual aborts: the operator answer that sends a task back to the Decider is now the most valuable missing
+  feature. (2) A precondition that fails after at least one implementer cycle should abort the task as
+  CONTRACT_DEFECT automatically; nothing the operator does can make it true. (3) The dependency count
+  measures lines added to a file, which is not what its name says; the Decider prompt should state it, or
+  the count should look only at dependency tables.
