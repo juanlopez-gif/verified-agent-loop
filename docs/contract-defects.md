@@ -36,6 +36,7 @@ Rules for this file:
 | D18 | A redesign keeps an oracle's completion target (most disturbed runs must finish) and adds a safety property (never start an atomic move that relies on another agent leaving a place in time) without checking that the oracle's own test data admits both. A structural property of the data (here a cycle in the order in which agents must occupy shared places) makes the two contradict for every implementation | C14 | Decider text: when a contract adds a safety property next to a completion target, check on the oracle's data that at least one schedule satisfies both (for ordering properties, look for a cycle in the required precedences), or name the honest outcome for data that admits none. Open |
 | D19 | An oracle compares orderings after sorting by (start time, identifier). A zero-length action that shares its start with another action is placed by the identifier, not by its physical order, so any delay applied to it changes the computed order although the real order is kept. The code the task adopted existed, and the oracle was never run against it | C15 | Order by (start, end, identifier), or check that every pair strictly ordered in the reference stays ordered. Run the oracle on the adopted code before issuing the contract | Done in 1.6.0: with `adopt_from` every mechanical check declares what it does on the adopted commit (`on_base`, `base_output`) and the dry run rejects a check that behaves otherwise |
 | D20 | The complexity budget forbids something the same contract requires: the budget says no new command-line option, while a required change and a mechanical check both need a new script to accept one. The controller's budget check rejects every correct implementation | C16 | Decider text and checklist: after writing the checks, read each budget line against the required changes and the check commands (every option a check passes to a new file is a new option). At readiness, warn when a zero budget meets a check command that passes an option to a file that does not exist on the base | Open (the checklist reaches the Decider from 1.6.0) |
+| D21 | A precondition checks that no process is running with `pgrep -f <name>`. The controller runs the precondition as a shell command line that contains `<name>`, so the check always finds its own shell and can never pass. The contract cannot be changed while the task is open and the controller only offers to retry, so the task can neither start nor go back to the Decider | C17 | Decider text and checklist: run every precondition once, as written, before issuing; never match a process by a pattern that the check's own command line contains (`pgrep -f "[n]ame"`, or a PID file). Core: run the preconditions in the dry run and reject a contract whose precondition fails there for a reason the Implementer cannot change; let the operator answer a failed precondition with a word that aborts the task for redesign | Open |
 
 ## Cases
 
@@ -256,3 +257,24 @@ Rules for this file:
   budget not read against the rest of the same contract. Both are caught only after the implementation
   exists. A readiness warning (zero budget against an option passed by a check to a new file) would catch
   it before the first session.
+
+### C17 — assembling the results of a finished measurement run: a precondition that matched itself (2026-12-12)
+- Task: build the manifest and the documentation from a measurement run that had already finished
+  (SCIENTIFIC / HIGH), adopting the commit of the aborted task that launched it. Result: the Implementer was
+  never started; the controller asked the operator.
+- Defect (D21): one precondition was `! pgrep -f <driver script name>`, meant to prove that the run was over.
+  `pgrep -f` matches full command lines and the shell that executes the precondition has the script name in
+  its own, so the check found that shell every time. The log of the precondition shows the shell's PID. No
+  run was alive.
+- Why it could not be answered: the contract is immutable while the task is open, the controller re-runs the
+  same precondition after every answer, and there is no operator action that sends an unstarted task back
+  to the Decider. The operator stopped the controller, set the task state to ABORTED (CONTRACT_DEFECT) by
+  hand with a written report, and restarted it.
+- Correction: redesign with the same content and a check that cannot match itself.
+- Cost: no role session beyond the Decider's; about ten minutes of operator time and one controller restart.
+- Related, same night: the measurement run outlived two Implementer sessions (about seven hours), so the task
+  that launched it was aborted after two BLOCKED cycles, and three correct WAIT decisions in a row were
+  counted as three failed attempts to produce a contract and raised a question. A task that depends on a
+  long external process has no clean path in the controller yet.
+- Lesson for the framework: preconditions are executable contract text and deserve the same dry run as the
+  mechanical checks; a failed precondition needs an exit other than "fix the world and retry".
