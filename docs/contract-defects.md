@@ -278,3 +278,35 @@ Rules for this file:
   long external process has no clean path in the controller yet.
 - Lesson for the framework: preconditions are executable contract text and deserve the same dry run as the
   mechanical checks; a failed precondition needs an exit other than "fix the world and retry".
+
+### C18 — a change of final status: a pinned test outside the allowed files (2026-12-12)
+- Task: make one strategy end in a certified final state instead of running out of budget (FEATURE /
+  CRITICAL), following a decision amendment issued by the previous task. Result: CONTRACT_DEFECT reported by
+  the Implementer in cycle 1, after about half an hour.
+- Defect (D22): one criterion required the full suite to pass and another allowed changes only in a listed
+  set of files. An existing integration test pinned the old final status of that strategy on a small case;
+  under the amended decision the status changes there, so the test had to change, and its file was not in
+  the list. Exactly two test cases failed, both on that assertion.
+- Correction: redesign adding the test file to the allowed files, with the expected new value stated in the
+  contract and a copy of the old test kept as the base for comparison; the committed work is adopted.
+- Cost: one implementer session whose work was adopted; no verifier session.
+- Lesson for the framework: when a task changes an observable result on purpose, the Decider should search
+  the existing tests for the old value before fixing the list of allowed files. This is D16/D20 again in
+  another form: two parts of one contract not read against each other.
+
+### C19 — the redesign of C18: a precondition written for another working directory (2026-12-12)
+- Task: the redesign of C18. Result: the Implementer was never started; the controller asked the operator.
+- Defect (D23): the precondition chained several checks and ended with a `git` command without a
+  repository path, plus one relative path. The controller runs preconditions from the home directory, which
+  is not a repository, so `git` exited 128. Every fact the precondition wanted to establish was true when
+  checked from the repository. The relative path check was vacuous from that directory.
+- Why it could not be answered: as in C17. The operator stopped the controller, set the task to ABORTED
+  (CONTRACT_DEFECT) by hand with a written report, and restarted it.
+- Correction: redesign with absolute paths and an explicit repository argument, and an instruction to run
+  each precondition from the home directory before issuing.
+- Cost: one Decider session (25 minutes, strongest model) lost; about ten minutes of operator time and one
+  controller restart.
+- Lesson for the framework: second unstartable precondition in six hours, after an explicit instruction to
+  "run each precondition once before issuing" — the Decider ran it, but from the repository. The dry run
+  must execute preconditions itself, with the controller's own working directory and environment, and
+  reject the contract when they fail. The role prompt should also state where preconditions run.
