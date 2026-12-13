@@ -333,3 +333,18 @@ Rules for this file:
   CONTRACT_DEFECT automatically; nothing the operator does can make it true. (3) The dependency count
   measures lines added to a file, which is not what its name says; the Decider prompt should state it, or
   the count should look only at dependency tables.
+
+### C21 — two new data instances: an existing test counted every instance (2026-12-12)
+- Task: add two new instances that comply with a rule introduced by the previous task (FEATURE / HIGH).
+  Result: CONTRACT_DEFECT reported by the Implementer in cycle 1, after about half an hour. Everything
+  else in the contract held.
+- Defect (D22 again): the full suite had to pass and existing tests could not be modified, but a test
+  written by the previous task in the same series asserted the total number of loadable instances (40).
+  Adding the two required instances made it 42. One test failed, on that count.
+- Correction: redesign allowing that one assertion to change (the count of violating instances stays), or
+  exclude the new instances from the count; the committed work is adopted. Issued automatically.
+- Cost: one implementer session whose work is adoptable; no verifier session.
+- Lesson for the framework: second case in one day of "full suite green" against "do not touch existing
+  tests" (C18). When a task adds or changes data that tests enumerate, the Decider should run the suite
+  against a trial of the change, or search the tests for pinned totals, before fixing the scope. A test
+  that pins a total of a growing collection is also a smell the Verifier could flag when it is written.
