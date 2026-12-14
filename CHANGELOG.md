@@ -1,5 +1,39 @@
 # Changelog
 
+## 1.6.1 — a task that cannot start goes back to the decider; preconditions are tested like checks
+
+In two days one consumer project had six defective contracts. In three of them the implementer could not
+be started at all: a precondition matched its own shell, another was written for a directory the
+controller does not run it from, a third was true only before the first cycle. Each time the only way out
+was to stop the controller and edit the task state by hand. Two more set a budget of zero for something
+the same contract asked to add, and a measurement run of seven hours outlived two implementer sessions.
+
+- **`REDESIGN <why>` as an answer.** A question about an open task that is not yet verified can be
+  answered with `REDESIGN` and a reason: the task is ABORTED as a contract defect with that reason as the
+  report, and the decider redesigns it. No stop, no manual edit.
+- **Preconditions run when the contract is issued**, as they run before a launch (`/bin/sh`, the
+  controller's home directory). One that fails is NOT_READY. `checks.py` runs them too. `pgrep -f` without
+  a self-excluding pattern is rejected by lint.
+- **A stale contract precondition aborts the task.** If a precondition of the contract fails before cycle
+  2 or 3, it held before cycle 1 and nothing the operator does can restore it: the task goes back to the
+  decider as a contract defect. Project `required_preconditions` still ask (their cause is the
+  environment). Change of behaviour: before, every failed precondition was a question.
+- **Waiting preconditions**: `"wait_s": N` on a precondition. It is not run at issue; before a launch the
+  controller polls it every `precondition_poll_s` for up to N seconds with no session open. This is how a
+  task waits for a process that outlives a session.
+- **WAIT is not a failed attempt.** A WAIT decision no longer consumes one of the decider's three tries.
+  New settings `decider_wait_s` (600) and `max_decider_wait_s` (43200, then the user is asked).
+- **Budgets read against the contract.** The contract form given to the decider says how each budget is
+  measured. Rejected at readiness: `max_new_dependencies` 0 with a dependency file in `allowed_files`
+  (every added line counts), and `max_new_cli_flags` 0 when `required_changes` name an option that exists
+  nowhere in `main`.
+- **Decider text**: where and when preconditions run; search the tests for pinned values before fixing the
+  scope of a task that changes a result or adds to a collection (not mechanical, see D22); long work is
+  two tasks joined by a waiting precondition.
+- The contract form no longer says that preconditions run from a worktree of the commit: they never did.
+- Not done: a mechanical check for D22 (a pinned test outside the allowed files). It needs the change to
+  exist; it is still found in cycle 1.
+
 ## 1.6.0 — checks proved before the contract is issued; records that survive a restart
 
 Three contracts in a row for one feature were aborted in their first cycle. In the third the code already

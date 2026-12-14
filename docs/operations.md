@@ -25,7 +25,7 @@ tests while the controller runs (`<state_dir>/controller.lock` shows its pid).
 | File | Written by | Effect |
 |---|---|---|
 | `QUESTION.md` | controller | it needs a decision and is waiting |
-| `ANSWER.md` | you | picked up within ~20 s; appended to `INSTRUCTIONS.md`; `STOP` stops |
+| `ANSWER.md` | you | picked up within ~20 s; appended to `INSTRUCTIONS.md`; `STOP` stops; `REDESIGN <why>` sends the open task back to the Decision Maker (see below) |
 | `INSTRUCTIONS.md` | you / controller | read by the Decision Maker before every task; overrides the phase plan, never the project's absolute prohibitions. `OVERRIDE-DEPENDENCY: <task>` authorises one dependency exception |
 | `PAUSE` | you | wait at the next checkpoint until removed |
 | `STOP` | you | stop at the next checkpoint (the running session finishes first) |
@@ -34,6 +34,20 @@ tests while the controller runs (`<state_dir>/controller.lock` shows its pid).
 | `MAIN_RED.md` | controller | the post-merge check failed: the Decision Maker must repair main and no phase gate opens. Removed by the next green check; delete it yourself only if the failure was not real |
 
 Checkpoints: before and after every session and before integration.
+
+**Sending a task back.** When a question is about a task that cannot go on as its contract is written (a
+precondition that can never pass, a verifier that keeps failing for a reason in the contract), answer
+`REDESIGN <why>`. The task is ABORTED as a contract defect with your reason as the report
+(`contract_defect.md`, recorded in `contract_defects.jsonl`), and the next Decision Maker session
+redesigns it under a new id and may adopt its commit. It works while the task is READY, IMPLEMENTING or
+VERIFYING; after verification the answer is taken as plain text. Nothing has to be edited by hand and
+the controller is not stopped.
+
+**Waiting without asking.** A contract precondition with `wait_s` is polled every `precondition_poll_s`
+(60 s) for up to that many seconds before it counts as failed; `LAST_STATUS.txt` says
+`WAITING FOR A PRECONDITION`. `STOP` and `PAUSE` are obeyed between polls. A WAIT decision of the Decision
+Maker pauses `decider_wait_s` (600 s) and is asked again; after `max_decider_wait_s` (12 h) of waiting
+the controller asks you.
 
 A question that is waiting when the controller stops (a `STOP`, a crash, no answer in time) is kept in
 `<state_dir>/controller.json` and asked again when it starts; an answer written to `ANSWER.md` while it

@@ -102,6 +102,7 @@ DEFAULTS = {
                  "accepted_auth_methods": ["claude.ai"],
                  "limit_wait_s": 1800, "max_limit_wait_s": 86400, "user_memory": False},
     "max_answer_wait_s": 604800, "foreign_wait_s": 21600,
+    "precondition_poll_s": 60, "decider_wait_s": 600, "max_decider_wait_s": 43200,
 }
 
 

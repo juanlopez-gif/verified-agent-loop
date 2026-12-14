@@ -84,7 +84,7 @@ class Mechanical(unittest.TestCase):
         self.assertEqual(e.state("P1-GATE")["status"], "DONE", out)
         self.assertEqual([r["result"] for r in e.metrics()], ["ABORTED", "DONE", "DONE"])
         prompts = (e.tmp / "fake" / "prompts.log").read_text()
-        self.assertIn("P1-T01 was ABORTED because its implementer reported a CONTRACT DEFECT", prompts)
+        self.assertIn("P1-T01 was ABORTED because a CONTRACT DEFECT was reported by its implementer", prompts)
         self.assertIn("contract_defect.md", prompts)
 
     def test_contract_defect_without_a_reason_is_an_ordinary_rejection(self):
@@ -488,10 +488,13 @@ class Revision103(unittest.TestCase):
 
     def test_R5_failing_precondition_means_zero_implementer_sessions(self):
         e = Env()
-        e.scenario(decider=[{"contract": {"preconditions": [{"cmd": "exit 23", "expect_exit": 0}]}}])
+        # 1.6.1: a precondition that fails when the contract is issued is NOT_READY (tests/test_redesign.py);
+        # this one holds then and fails at the launch.
+        once = "test ! -e $HOME/issued && touch $HOME/issued"
+        e.scenario(decider=[{"contract": {"preconditions": [{"cmd": once, "expect_exit": 0}]}}])
         rc, out = e.run("run", "--max-tasks", "1")
         self.assertNotIn("implementer", " ".join(e.calls()), out)
-        self.assertIn("precondition", out)
+        self.assertIn("precondition failed, implementer not started", out)
 
     def test_R5_profile_required_precondition_cannot_be_omitted_by_the_decider(self):
         e = Env(required_preconditions=[{"task_regex": "^P1-T01$", "cmd": "test -f /nonexistent/backup-verified",

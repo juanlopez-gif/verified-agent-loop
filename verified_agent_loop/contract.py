@@ -205,6 +205,8 @@ def _type_rules(c: dict, s: dict, code_globs: list[str], doc_globs: list[str]) -
     if pre is not None and not (isinstance(pre, list) and all(
             isinstance(m, dict) and _is_str(m.get("cmd")) and isinstance(m.get("expect_exit", 0), int) for m in pre)):
         e.append("preconditions must be a list of {cmd, expect_exit}")
+    elif any("wait_s" in m and not (isinstance(m["wait_s"], int) and 0 < m["wait_s"] <= 604800) for m in pre or []):
+        e.append("preconditions[].wait_s must be an integer number of seconds, 1..604800")
     mc = c.get("mechanical_checks")
     if mc is not None and t != "OPERATIONS" and not (isinstance(mc, list) and all(
             isinstance(m, dict) and _is_str(m.get("cmd")) for m in mc)):

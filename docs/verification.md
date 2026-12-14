@@ -49,7 +49,10 @@ Legend: **[Checked]** implemented by the controller and covered by a test in `te
 
 - Contract `preconditions` before every Implementer launch; a failure means no Implementer session
   **[Checked]**. Project `required_preconditions` by task id cannot be omitted by the Decision Maker
-  **[Checked]**.
+  **[Checked]**. A precondition with `wait_s` is polled for that long first **[Checked]**. A contract
+  precondition that held before cycle 1 and fails before a later cycle aborts the task as a contract
+  defect instead of asking: no answer can make it true **[Checked]**. A project precondition that fails
+  is always a question (the cause is the environment).
 - `mechanical_checks` of any task, after the Verifier's PASS, on the verified commit **[Checked]**
   (required for OPERATIONS).
 - `full_test_command` for HIGH/CRITICAL tasks on the verified commit (temporary worktree) **[Checked]**.
@@ -67,6 +70,14 @@ Maker and costs no implementation attempt. The case log behind each rule is
 - Static lint of `preconditions` and `mechanical_checks` **[Checked]**: a command that `/bin/sh` cannot
   parse, or whose exit status is forced by its ending (`|| true`, `; exit 0`, `|| :`), is rejected.
 - A path listed in `allowed_files` and also covered by `forbidden_paths` is rejected **[Checked]**.
+- Preconditions are run when the contract is issued, exactly as before a launch (`/bin/sh`, the
+  controller's home directory); one that fails is NOT_READY **[Checked]**. `pgrep -f` without a pattern
+  that excludes its own shell is rejected **[Checked]**.
+- A budget read against the same contract **[Checked]**: `max_new_dependencies` 0 with a dependency file
+  in `allowed_files`; `max_new_cli_flags` 0 when `required_changes` name an option found nowhere in
+  `main` (a heuristic: it reads the `--name` form).
+- Not checked, instruction only: a test that pins a value the task changes while the contract forbids
+  touching tests. It shows in cycle 1 as a contract defect reported by the Implementer.
 - Dry run **[Checked]**: every mechanical check is run once on the base state (a clean temporary worktree
   of `main`, or of the adopted commit) and recorded in `tasks/<id>/dry_run.json` with its exit code and one
   of `FAILS_ON_BASE`, `PASSES_ALREADY`, `CANNOT_RUN`, `TIMEOUT`. `CANNOT_RUN` (exit 126, or a command that
@@ -125,6 +136,9 @@ because a local gate can pass in an environment that a clean install does not re
   document) **[Checked]**. A refused documentation commit is reported to the next Documenter session as
   `PREVIOUS-REJECTION`; one more commit that undoes the refused file is accepted, because the net change
   of the branch is what is checked **[Checked]**.
+- Contract defect, three sources **[Checked]**: the Implementer (below), the operator (answer
+  `REDESIGN <why>` to a question about an open task that is not yet verified) and the controller (a stale
+  contract precondition). All three end the same way.
 - Contract defect: an Implementer that shows a criterion, check or precondition cannot be met as written
   returns `CONTRACT_DEFECT` with a reason. The task is ABORTED in that cycle (`abort_cause:
   CONTRACT_DEFECT`, report `contract_defect.md`) instead of repeating the same contract, and the next

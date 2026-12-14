@@ -28,6 +28,15 @@ from project import Project, git, load_config, now, read_json, run, write_json  
 # A command whose exit status is decided by its last words, whatever happened before them.
 FORCED = re.compile(r"(\|\|\s*(true|:|exit\s+0)|;\s*(true|:|exit\s+0))\s*['\")]*\s*$")
 NOT_FOUND = re.compile(r"(?:^|: )([^\s:]+): (?:command )?not found", re.M)
+PGREP_F = re.compile(r"\bpgrep\b[^|;&]*\s-[a-zA-Z]*f")   # matches full command lines, its own shell included
+NEW_FLAG = re.compile(r"(?<![\w-])--[a-z][a-z0-9]*(?:-[a-z0-9]+)*")
+STALE_PRECONDITION = (
+    "A precondition of the contract held before cycle 1 and fails before cycle {n}: {err}. Preconditions run "
+    "before every implementer launch, with the repository as the previous cycle left it (on the task branch, "
+    "with the task's commits), so the task's own work or the passing of time made it false and no answer can "
+    "make it true again. Redesign with preconditions that stay true in every cycle (never 'the file this task "
+    "creates does not exist'). If the cause is the environment and not the contract, reissue the task "
+    "unchanged with adopt_from.")
 
 
 def form_summary() -> str:
@@ -40,8 +49,15 @@ def form_summary() -> str:
             f"- readiness.<key> for {', '.join(C.READINESS_KEYS)}: {{\"status\": \"MET\"|\"NOT_APPLICABLE\", "
             "\"evidence\": \"<text>\"}\n"
             "- mechanical_checks and preconditions: a list of objects {\"cmd\": \"<shell command>\", "
-            "\"expect_exit\": <integer>} (never a list of strings); run with /bin/sh from the root of a "
-            "clean worktree of the commit\n"
+            "\"expect_exit\": <integer>} (never a list of strings). Mechanical checks run with /bin/sh from "
+            "the root of a clean worktree of the commit\n"
+            f"- preconditions run with /bin/sh from the controller's home directory ({Path.home()}), NOT from "
+            "the repository: absolute paths and `git -C <repo>`. They run now (a contract whose precondition "
+            "fails now is NOT_READY) and again before EVERY implementer launch, cycle 2 and 3 included, with "
+            "the repository on the task branch: they must stay true after the task's own commits. A "
+            "precondition that waits for an external process to end declares \"wait_s\": <seconds>; the "
+            "controller polls it instead of asking and does not run it now. `pgrep -f <text>` finds the "
+            "shell that runs it: use a PID file, or a pattern with a bracket (`pgrep -f '[r]un_x.py'`)\n"
             "- a mechanical check may declare what it does on the base state: \"on_base\": \"pass\", or "
             "\"on_base\": \"fail\" with \"base_output\": \"<regex found in its output there>\" (the reason "
             "it fails before the task is done). The controller runs it and rejects a contract whose check "
@@ -49,7 +65,13 @@ def form_summary() -> str:
             "- check_self_tests (optional): [{\"cmd\", \"expect_exit\"}] that prove the checks themselves, "
             "run on the base state (e.g. the oracle rejects a deliberately wrong input: expect_exit 1)\n"
             "- acceptance_criteria: a list of {\"id\", \"statement\", \"check\"}\n"
-            f"- complexity_budget: non-negative integers for {', '.join(C.BUDGET_KEYS)}\n"
+            f"- complexity_budget: non-negative integers for {', '.join(C.BUDGET_KEYS)}. How they are "
+            "measured, on the diff from the merge-base with main: max_new_dependencies = every non-empty, "
+            "non-comment line ADDED to a dependency file of the project (any line, not only a dependency); "
+            "max_new_cli_flags / max_new_config_fields = added lines that match the project's regular "
+            "expressions. "
+            "Read each budget against your own required_changes: a zero budget for something the contract "
+            "asks to add can never be met\n"
             "- resource_limits.max_cycles: 1..3; revision: integer >= 1 (revision_reason when > 1)\n"
             "- type blocks: BUGFIX bugfix.reproduction + regression_test; REFACTOR behavior_equivalence.method; "
             "CLEANUP preservation.unique_material_check; PERFORMANCE/SCIENTIFIC protocol.frozen_config/seeds/"
@@ -64,9 +86,16 @@ def commands(c: dict) -> list[tuple[str, dict]]:
             for i, m in enumerate(c.get(k) or []) if isinstance(m, dict) and isinstance(m.get("cmd"), str)]
 
 
-def lint(c: dict) -> list[str]:
+def lint(c: dict, cfg: dict | None = None, repo=None) -> list[str]:
     """Defects that can be seen without running anything."""
     e = []
+    for i, m in enumerate(c.get("preconditions") or []):
+        cmd = m.get("cmd", "") if isinstance(m, dict) else ""
+        if PGREP_F.search(cmd) and "[" not in cmd:
+            e.append(f"preconditions[{i}] uses `pgrep -f`, which matches the shell that runs the precondition "
+                     "(its command line contains the pattern), so it finds a process whatever the state: use a "
+                     "PID file, or a pattern that cannot match itself (`pgrep -f '[r]un_x.py'`)")
+    e += budget_lint(c, cfg, repo) if cfg else []
     for label, m in commands(c):
         rc, out = run(["sh", "-n", "-c", m["cmd"]], timeout=30)
         if rc:
@@ -78,6 +107,52 @@ def lint(c: dict) -> list[str]:
     both = [a for a in sc.get("allowed_files", []) if C.match_any(a, sc.get("forbidden_paths", []))]
     if both:
         e.append(f"scope contradiction: {both} are in allowed_files and also covered by forbidden_paths")
+    return e
+
+
+def budget_lint(c: dict, cfg: dict, repo=None) -> list[str]:
+    """A budget read against the rest of the same contract (docs/contract-defects.md, D8 and D20)."""
+    e, b, sc = [], c.get("complexity_budget") or {}, c.get("scope") or {}
+    dep = [f for f in cfg["dependency_files"] if C.match_any(f, sc.get("allowed_files", []))]
+    if dep and b.get("max_new_dependencies") == 0:
+        e.append(f"complexity_budget.max_new_dependencies is 0 but allowed_files includes {dep}: every non-empty "
+                 "line added to a dependency file counts as one, whatever it is (a packaging line too). Set the "
+                 "budget to the number of lines the task may add there, or take the file out of allowed_files")
+    text = " ".join(x for x in c.get("required_changes", []) if isinstance(x, str))
+    if cfg.get("cli_flag_regex") and b.get("max_new_cli_flags") == 0 and repo:
+        new = sorted({f for f in NEW_FLAG.findall(text) if git(repo, "grep", "-q", "-F", "-e", f, "main")[0] == 1})
+        if new:
+            e.append(f"complexity_budget.max_new_cli_flags is 0 but required_changes name {new}, which exist "
+                     "nowhere in main: if the task adds them as options, the budget must cover them (if they "
+                     "are not new options of this project, say so in required_changes without the `--` form)")
+    return e
+
+
+def run_preconditions(pcs: list[dict], log: Path | None = None) -> tuple[dict, int, str] | None:
+    """Run preconditions exactly as the controller does before an implementer launch: /bin/sh, the
+    controller's environment, its home directory as working directory. Returns the first that fails."""
+    for pc in pcs:
+        rc, out = run(pc["cmd"], cwd=Path.home(), timeout=900)
+        if log:
+            with log.open("a") as fh:
+                fh.write(f"{now()} $ {pc['cmd']} -> {rc}\n{out[-2000:]}\n")
+        if rc != pc.get("expect_exit", 0):
+            return pc, rc, out
+    return None
+
+
+def preconditions_dry(c: dict) -> list[str]:
+    """Preconditions are executable contract text: run them when the contract is issued, as they will run
+    before the implementer starts. One that fails now would leave a task that can never start (D21, D23).
+    A precondition with `wait_s` waits for something that has not happened yet and is not run here."""
+    e = []
+    for i, pc in enumerate(c.get("preconditions") or []):
+        if isinstance(pc, dict) and not pc.get("wait_s") and (bad := run_preconditions([pc])):
+            out = bad[2]
+            e.append(f"preconditions[{i}] exits {bad[1]} (expected {pc.get('expect_exit', 0)}) when run now as the "
+                     f"controller will run it — /bin/sh, working directory {Path.home()}, not the repository — so "
+                     f"the implementer could never start (output ends: {out[-300:]!r}). Use absolute paths and "
+                     "`git -C <repo>`; if it waits for an external process to end, declare `wait_s`")
     return e
 
 
@@ -285,7 +360,8 @@ def main(argv=None) -> int:
                                doc_globs=cfg["doc_globs"])
     start = ""
     if not errs:
-        errs = lint(c)
+        errs = lint(c, cfg, pj.repo())
+        errs += [] if errs else preconditions_dry(c)
         more, start = adoption(cfg, pj, c)
         errs += more + ([] if a.dry_run else missing_check(cfg, c))
     if not errs and a.dry_run:

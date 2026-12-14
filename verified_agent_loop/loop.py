@@ -49,6 +49,8 @@ METRIC_FIELDS = ("timestamp", "project", "phase", "task_id", "task_type", "risk_
                  "net_loc", "new_findings", "duration_seconds", "model_decider", "model_implementer",
                  "model_verifier", "model_documenter", "input_tokens", "output_tokens", "cli_estimated_cost_usd")
 EXIT_OK, EXIT_BLOCKED, EXIT_PENDING, EXIT_USAGE = 0, 1, 3, 2
+REDESIGNABLE = ("READY", "IMPLEMENTING", "VERIFYING")   # stages at which the operator may send a task back
+Redesign = type("Redesign", (Exception,), {})   # the operator answered REDESIGN about the open task
 
 
 # ============================================================================ controller
@@ -60,6 +62,7 @@ class Controller:
         self.seq = 0
         self.limit_waited = 0
         self.phase_id, self.cur_task = "", ""   # for the session record
+        self.open_st = None   # state of the task being run, while it runs
 
     # ---------------------------------------------------------------- log / mailbox
     def log(self, msg: str) -> None:
@@ -144,6 +147,8 @@ class Controller:
                 self.log(f"ANSWER: {ans[:200]}")
                 if ans.upper() == "STOP":
                     raise Stop("user answered STOP")
+                if ans.upper().startswith("REDESIGN") and (self.open_st or {}).get("status") in REDESIGNABLE:
+                    raise Redesign(ans[8:].strip(" :.\n") or f"the operator answered REDESIGN to: {question}")
                 return ans
             step = max(1, min(20, self.cfg["max_answer_wait_s"] - waited))
             time.sleep(step)
@@ -290,9 +295,17 @@ class Controller:
         """Decider proposes a contract; the controller validates it and applies the Definition of Ready.
         NOT_READY goes back to the decider without consuming an implementation attempt."""
         self._ab = self._last_aborted()   # read once: a NOT_READY below updates another task's state
-        reasons, redesign = [], bool(self._ab)
-        for _ in range(3):
+        reasons, redesign, tries, waited = [], bool(self._ab), 0, 0
+        while tries < 3:
             c = self._propose(phase, last, reasons, redesign)
+            if c == "WAIT":   # a correct decision, not a failed attempt: it costs time, never one of the three tries
+                waited += self.cfg["decider_wait_s"]
+                if waited >= self.cfg["max_decider_wait_s"]:
+                    self.ask(f"The decider has answered WAIT for {waited // 60} min in phase {phase['id']} "
+                             f"({reasons[-1][:300]}). Answer 'continue' to keep waiting, or give instructions.")
+                    waited = 0
+                continue
+            tries += 1
             if c is None:
                 continue
             tid = c["task_id"]
@@ -303,7 +316,8 @@ class Controller:
             reasons = self._ready(c, phase, last)
             if not reasons:   # the contract is tested before any implementer session (docs/verification.md)
                 more, start = K.adoption(self.cfg, self.pj, c)
-                reasons = K.lint(c) + more
+                reasons = K.lint(c, self.cfg, self.pj.repo()) + more
+                reasons = reasons or K.preconditions_dry(c)
                 fresh["adopt_commit"] = start
                 (self.pj.tasks / tid).mkdir(parents=True, exist_ok=True)
                 reasons = reasons or K.dry_run(self.cfg, self.pj, c, self.pj.tasks / tid, start)
@@ -337,7 +351,7 @@ class Controller:
                  f"Last reasons: {'; '.join(reasons)[:800]}")
         return None   # the answer is in INSTRUCTIONS.md; the next iteration asks the decider again
 
-    def _propose(self, phase: dict, last: bool, reasons: list, redesign: bool) -> dict | None:
+    def _propose(self, phase: dict, last: bool, reasons: list, redesign: bool) -> dict | str | None:
         ctl = self.pj.ctl
         files = [f"Phase plan ({phase['id']}): {self._phase_doc(phase)}",
                  f"Invariants: {self.pj.doc_root() / self.cfg['invariants_file']}",
@@ -369,9 +383,9 @@ class Controller:
         if redesign:
             ab = self._ab
             if ab.get("abort_cause") == "CONTRACT_DEFECT":
-                extra += (f"Task {ab['task_id']} was ABORTED because its implementer reported a CONTRACT DEFECT "
-                          f"(report: {ab.get('last_fail')}). Read that report and check the claim yourself. If it is "
-                          "right, issue a corrected contract under a new task_id; a criterion is corrected, never "
+                extra += (f"Task {ab['task_id']} was ABORTED because a CONTRACT DEFECT was reported by its implementer, "
+                          f"the operator or the controller (report: {ab.get('last_fail')}). Read that report and check "
+                          "the claim yourself. If it is right, issue a corrected contract under a new task_id; a criterion is corrected, never "
                           "weakened to make the task pass. If it is wrong, say why in the new contract.\n")
             else:
                 extra += (f"Task {ab.get('task_id')} was ABORTED after {ab.get('impl_attempts')} failed cycles "
@@ -383,8 +397,10 @@ class Controller:
             return None
         self.log(f"DECIDER -> {d['action']} {d['task_id']}: {d['reason'][:200]}")
         if d["action"] == "WAIT":
-            time.sleep(600)
-            return None
+            reasons[:] = [f"WAIT: {d['reason'][:300]}"]
+            self.activity(f"WAITING (decider): {d['reason'][:300]}")
+            time.sleep(self.cfg["decider_wait_s"])
+            return "WAIT"
         if d["action"] == "BLOCKED":
             self.ask(d["reason"])
             return None
@@ -470,17 +486,25 @@ class Controller:
             return "working tree is not clean"
         return None
 
-    def preconditions(self, st: dict, c: dict) -> str | None:
+    def preconditions(self, st: dict, c: dict) -> tuple[str | None, bool]:
         """Contract `preconditions` plus the profile's `required_preconditions` for this task id (which the
-        decider cannot omit), run by the controller before every implementer launch."""
+        decider cannot omit), run before every implementer launch. One with `wait_s` is polled for that
+        long before it counts as failed. Returns (error, the failed one belongs to the contract)."""
+        own = c.get("preconditions") or []
         req = [pc for pc in self.cfg["required_preconditions"] if re.search(pc["task_regex"], st["task_id"])]
-        for pc in (c.get("preconditions") or []) + req:
-            rc, out = run(pc["cmd"], cwd=Path.home(), timeout=900)
-            with (self.pj.tasks / st["task_id"] / "preconditions.log").open("a") as fh:
-                fh.write(f"{now()} $ {pc['cmd']} -> {rc}\n{out[-2000:]}\n")
-            if rc != pc.get("expect_exit", 0):
-                return f"{pc.get('why', 'precondition')}: `{pc['cmd']}` exited {rc}"
-        return None
+        waited, poll = 0, self.cfg["precondition_poll_s"]
+        while (bad := K.run_preconditions(own + req, self.pj.tasks / st["task_id"] / "preconditions.log")):
+            pc, rc, _ = bad
+            if waited >= pc.get("wait_s", 0):
+                return (f"{pc.get('why', 'precondition')}: `{pc['cmd']}` exited {rc}"
+                        + (f" after waiting {waited} s" if waited else ""), any(pc is o for o in own))
+            if not waited:
+                self.log(f"{st['task_id']}: waiting up to {pc['wait_s']} s for a precondition — `{pc['cmd'][:200]}`")
+            self.activity(f"WAITING FOR A PRECONDITION of {st['task_id']} ({waited // 60} min): `{pc['cmd'][:200]}`")
+            self.checkpoint()
+            time.sleep(poll)
+            waited += poll
+        return None, False
 
     def run_checks(self, st: dict, c: dict, commit: str, what: str) -> str | None:
         """Controller-run checks in a temporary worktree of `commit` (fail closed). `what` in
@@ -548,14 +572,17 @@ class Controller:
                 self.metrics(st, c, "ABORTED")
                 self.log(f"{tid}: ABORTED after {st['impl_attempts']} cycles")
                 return "ABORTED"
-            err = self.preconditions(st, c)
+            err, own = self.preconditions(st, c)
             if err:   # nothing is started: zero implementer sessions while a precondition fails
-                st.setdefault("precondition_failures", 0)
-                st["precondition_failures"] += 1
+                st["precondition_failures"] = st.get("precondition_failures", 0) + 1
                 st["history"].append({"at": now(), "event": "PRECONDITION_FAILED", "detail": err})
                 self.save(st)
                 self.log(f"{tid}: precondition failed, implementer not started — {err}")
-                self.ask(f"{tid}: precondition failed, the operation was not started: {err}. Fix it and answer.")
+                if own and st["impl_attempts"]:   # it held before cycle 1: no answer can make it true again
+                    return self.to_redesign(st, c, "The controller", K.STALE_PRECONDITION.format(
+                        n=st["impl_attempts"] + 1, err=err))
+                self.ask(f"{tid}: precondition failed, the operation was not started: {err}. Fix it and answer, "
+                         "or answer `REDESIGN <why>` to send the task back to the decider as a contract defect.")
                 return "RETRY"
             st["status"] = "IMPLEMENTING"
             n = st["impl_attempts"] + 1
@@ -569,18 +596,8 @@ class Controller:
             if not im.get("_error") and im["status"] == "CONTRACT_DEFECT" and im["reason"].strip():
                 # The contract itself cannot be met as written: repeating the cycle with the same contract
                 # cannot help, so the task goes straight back to the decider for redesign.
-                st["failures"].append("CONTRACT_DEFECT")
-                st["last_fail"] = self.fail_report(
-                    st, "contract_defect.md",
-                    f"The implementer reported a contract defect in cycle {n}.\n\nReason: {im['reason']}\n\n"
-                    f"Implementer report: {im.get('report_path') or '(none)'}\nContract: {st['contract_file']}\n")
-                st["status"], st["abort_cause"] = "ABORTED", "CONTRACT_DEFECT"
-                self.save(st)
-                R.defect(self.pj, st, c, n, im["reason"])
-                self.metrics(st, c, "ABORTED")
-                self.log(f"{tid}: ABORTED in cycle {n} — CONTRACT_DEFECT reported by the implementer: "
-                         f"{im['reason'][:300]}")
-                return "ABORTED"
+                return self.to_redesign(st, c, "The implementer", im["reason"],
+                                        f"Implementer report: {im.get('report_path') or '(none)'}\n")
             why = im.get("_error") or (f"BLOCKED: {im['reason']}" if im["status"] == "BLOCKED"
                                        else "CONTRACT_DEFECT reported without a reason" if im["status"] == "CONTRACT_DEFECT"
                                        else self.check_impl(st, im, c))
@@ -607,6 +624,21 @@ class Controller:
             st["status"] = "VERIFYING"
             self.save(st)
         return self.finish(st, c, phase, header)
+
+    def to_redesign(self, st: dict, c: dict | None, who: str, reason: str, extra: str = "") -> str:
+        """Abort as a contract defect reported by the implementer, the operator (answer REDESIGN) or the
+        controller (a stale precondition): the next decider session redesigns the task under a new id."""
+        n, tid, c = st["impl_attempts"], st["task_id"], c or read_json(Path(st["contract_file"]))
+        st["failures"].append("CONTRACT_DEFECT")
+        st["last_fail"] = self.fail_report(st, "contract_defect.md", f"{who} reported a contract defect in cycle {n}.\n\n"
+                                           f"Reason: {reason}\n\n{extra}Contract: {st['contract_file']}\n")
+        st["status"], st["abort_cause"], st["in_session"] = "ABORTED", "CONTRACT_DEFECT", None
+        st["history"].append({"at": now(), "event": "CONTRACT_DEFECT", "by": who.split()[-1], "cycle": n})
+        self.save(st)
+        R.defect(self.pj, st, c, n, reason)
+        self.metrics(st, c, "ABORTED")
+        self.log(f"{tid}: ABORTED in cycle {n} — CONTRACT_DEFECT reported by {who[0].lower() + who[1:]}: {reason[:300]}")
+        return "ABORTED"
 
     def verify(self, st: dict, c: dict, header: dict, commit: str) -> str:
         tid, tdir, repo = st["task_id"], self.pj.tasks / st["task_id"], self.pj.repo()
@@ -954,7 +986,12 @@ class Controller:
             self.notify(f"controller started (core {CORE_VERSION})")
             if mem["pending_question"]:
                 self.log("a question was pending when the controller stopped: asking it again")
-                self.ask(mem["pending_question"])
+                self.open_st = self.tstate(self.pj.open_task() or "") or None   # it may be about the open task
+                try:
+                    self.ask(mem["pending_question"])
+                except Redesign as why:
+                    self.to_redesign(self.open_st, None, "The operator", str(why))
+                self.open_st = None
                 aborts = R.save(self.pj, aborts=0)["aborts"]
             for _ in range(max_tasks):
                 self.checkpoint()
@@ -974,7 +1011,12 @@ class Controller:
                     continue
                 if tid:
                     self.log(f"resuming {tid} at stage {st['status']} (attempts {st['impl_attempts']})")
-                result = self.run_task(st, phase)
+                self.open_st = st
+                try:
+                    result = self.run_task(st, phase)
+                except Redesign as why:
+                    result = self.to_redesign(st, None, "The operator", str(why))
+                self.open_st = None
                 if result == "DONE":
                     pm, det = K.post_merge(self.cfg, self.pj, st["task_id"], st.get("merge_sha") or "")
                     if pm in ("RED", "UNKNOWN"):
