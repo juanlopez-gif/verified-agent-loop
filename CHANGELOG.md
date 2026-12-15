@@ -1,5 +1,43 @@
 # Changelog
 
+## 1.6.3 — what reaches main is what was approved
+
+An independent review of 1.6.2 (`docs/review-1.6.2.md`) reproduced 21 cases in which a DONE could not be
+trusted: a commit that had received FAIL was published after a retry, a commit a role made on `main` rode
+along with the next task, a HIGH bugfix passed without a commit. None had happened in the consumer
+project (its history was audited), all were possible. This release closes 19 of the 24 findings and
+states the rest as limits.
+
+- **The merged commit is the verified one.** A documentation commit that fails re-verification no longer
+  replaces the approved commit; before every merge the head is compared with the approval (`guards.py`).
+- **Only the controller moves `main`.** Its position is recorded and compared after every session and
+  before every task; a move is a question, not a base for the next task.
+- **A commit is owed.** A task whose contract allows file changes cannot pass without a commit of its
+  own. No-commit tasks are checked on `main`.
+- **Renames are read at both ends**; the rules, the invariants and the plan are closed to the Documenter;
+  a generated plan that is missing or invalid stops the loop; the task type and `read_only_files` apply
+  to real paths; a file both allowed and read-only is rejected at issue.
+- **Reports**: the Verifier's and the Implementer's report must be at the assigned path; one result per
+  invariant; a contract defect claimed for another contract hash is an ordinary rejection.
+- **Contract**: its bytes are read once when issued and compared with the hash at every resume; a
+  contract without a task id or with a field of the wrong shape is NOT_READY, not a crash; a check that
+  times out on the base state does not count as failing there; self-tests run without mechanical checks.
+- **Overrides**: `OVERRIDE-DEPENDENCY` counts only when the user writes it, never inside a question.
+- **Closing**: a post-merge check cut by a stop is repeated on start; a project whose last merge left
+  `main` red is not closed; an aborted `required_after_task` still makes the remote mandatory; an unknown
+  task status or an unreadable state file stops the loop; DONE is reached only from PUBLISHING.
+- **Publication**: one push address, the one the remote is read from.
+- **Sessions**: the retry after a usage limit is a loop, not a recursion (1.6.2 would have exhausted the
+  stack after about five days of waiting with a fallback configured); one fallback hop per launch; the
+  refused attempt is on record; a missing model is recognised by its message, not by the word "model";
+  when the wait is exhausted the controller asks instead of spending cycles; preconditions run again
+  before a role is relaunched.
+- Changes of behaviour: all of the above reject or ask where 1.6.2 went on. `checks.dry_run` says "no
+  mechanical check was seen to fail" instead of "every mechanical check already passes".
+- Not changed (limits, see `docs/verification.md`): shared write access of the roles; `mandatory_tests`
+  are not run by the controller; the Decider picks type and risk and may propose a gate first; waits and
+  timeouts are per command; the wheel does not carry `docs/contract-defects.md`.
+
 ## 1.6.2 — a model that is out of usage falls back, and the session is on record
 
 A plan can limit one model on its own. Until now a usage limit always meant waiting, so a role configured

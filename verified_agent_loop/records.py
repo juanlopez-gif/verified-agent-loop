@@ -10,11 +10,12 @@ None of these files is an input to a gate: they inform the user and the decider.
 from __future__ import annotations
 
 import datetime as dt
+import csv
 import json
 import re
 from pathlib import Path
 
-from project import now, read_json, write_json
+from project import git, now, read_json, write_json
 
 HERE = Path(__file__).resolve().parent
 CATALOGUE = HERE.parent / "docs" / "contract-defects.md"
@@ -23,7 +24,9 @@ CATALOGUE = HERE.parent / "docs" / "contract-defects.md"
 # --------------------------------------------------------------------------- controller state
 def load(pj) -> dict:
     d = read_json(pj.state / "controller.json", {}) or {}
-    return {"aborts": int(d.get("aborts") or 0), "pending_question": d.get("pending_question") or ""}
+    return {"aborts": int(d.get("aborts") or 0), "pending_question": d.get("pending_question") or "",
+            "main": d.get("main") or "",              # where the controller left main (guard_main)
+            "post_merge": d.get("post_merge") or None}  # [task, merge sha] whose post-merge check is owed
 
 
 def save(pj, **changes) -> dict:
@@ -92,6 +95,45 @@ def checklist(pj) -> Path | None:
                    "return a contract, go through the list and make sure it does not repeat any of them.\n\n"
                    + "\n".join(lines) + "\n", encoding="utf-8")
     return out
+
+
+LIMIT_MARKERS = ("usage limit", "limit reached", "rate_limit", "rate limit", "overloaded", "weekly limit")
+
+
+def parse_result(raw: str, log_path: Path) -> dict:
+    """The CLI's JSON answer of one session as the report plus `_` fields (tokens, cost, error, limit)."""
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        tail = log_path.read_text(errors="ignore")[-2000:].lower() + raw[-2000:].lower()
+        return {"_error": f"no JSON from CLI ({raw[:200]!r})", "_limit": any(m in tail for m in LIMIT_MARKERS)}
+    if isinstance(data, list):
+        data = next((m for m in reversed(data) if isinstance(m, dict) and m.get("type") == "result"), {})
+    if not isinstance(data, dict):
+        return {"_error": "the CLI's answer is not a JSON object"}
+    usage = data.get("usage") or {}
+    meta = {"_in": usage.get("input_tokens"), "_out": usage.get("output_tokens"),
+            "_cost": data.get("total_cost_usd")}
+    so = data.get("structured_output")
+    if data.get("is_error") or so is None:
+        msg = f"{data.get('subtype')}: {str(data.get('result'))[:300]}"
+        return {"_error": msg, "_limit": any(m in msg.lower() for m in LIMIT_MARKERS), **meta}
+    return {**so, **meta} if isinstance(so, dict) else {"_error": "structured_output is not an object", **meta}
+
+
+def phase_metrics(pj, phase: str) -> dict:
+    rows = []
+    if pj.metrics.exists():
+        with pj.metrics.open() as fh:
+            rows = list(csv.DictReader(fh))
+    rows = [r for r in rows if r["phase"] == phase]
+    done = [r for r in rows if r["result"] == "DONE"]
+    return {"phase": phase, "main_commit": git(pj.repo(), "rev-parse", "main")[1] if pj.repo() else None,
+            "tasks_done": len(done), "tasks_aborted": sum(r["result"] == "ABORTED" for r in rows),
+            "first_cycle_pass_rate": round(sum(r["cycles"] == "1" for r in done) / len(done), 3) if done else None,
+            "average_cycles": round(sum(int(r["cycles"]) for r in done) / len(done), 2) if done else None,
+            "not_ready_total": sum(int(r["not_ready_count"]) for r in rows),
+            "health_targets": "see docs/verification.md, Metrics (indicators, not guarantees)"}
 
 
 # --------------------------------------------------------------------------- usage

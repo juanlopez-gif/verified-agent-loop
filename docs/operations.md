@@ -119,6 +119,17 @@ decision to `ANSWER.md`; it does not decide for them.
   and continues; nothing is reset.
 - A stale lock cannot exist: the lock is an `flock` released by the kernel when the process ends.
 
+## When main moves
+
+After every session and before every task the controller compares `main` with where it left it. If it
+moved, it asks: `main moved during session NNN_role: it was <sha> and is now <sha>`. If you moved it,
+answer `continue`. If a role did, put `main` back to the first SHA, leave the working tree clean and then
+answer `continue`; the stray commits remain reachable by their SHA. Nothing is merged or pushed meanwhile.
+
+The same happens with the controller's own records: a task state that is not readable or has an unknown
+status, a contract file that no longer matches its hash, or an accepted plan that is missing, stop the
+loop with a question that names the file.
+
 ## Usage limits
 
 With a subscription, sessions are limited by your plan's usage limits. When the CLI reports a limit, the
@@ -126,7 +137,9 @@ controller waits (`limit_wait_s`, up to `max_limit_wait_s`) without consuming a 
 per call by the controller; it never switches to API billing.
 
 If the limited model has an entry in `provider.fallback`, the session runs on the fallback model at once
-and the wait starts only if that one is limited too. Each later session asks for the configured model
+(one hop: a fallback of the fallback is not followed) and the wait starts only if that one is limited too.
+When the wait reaches `max_limit_wait_s` the controller asks instead of spending cycles. Before a role
+is launched again after a refused session, the task's preconditions are run again. Each later session asks for the configured model
 first, so nothing has to be changed back. A session run by a fallback model has `"wanted"` in its line of
 `sessions.jsonl`, and `usage` ends with the list of them: time, task, role, model wanted and model that
 ran. Use that list to review the work once the configured model is back; the prompt, report and log of

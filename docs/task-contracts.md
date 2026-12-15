@@ -69,7 +69,8 @@ Risk is independent of complexity **[Checked]**.
 ## Dependencies
 
 `depends_on` tasks must be DONE before a task is ready **[Checked]**. The only override is a line
-`OVERRIDE-DEPENDENCY: <task>` written by the user in `control/INSTRUCTIONS.md` **[Checked]**.
+`OVERRIDE-DEPENDENCY: <task>` written by the user in `control/INSTRUCTIONS.md` **[Checked]**: on a line of
+its own or as the answer to a question. The text of a question never grants it.
 
 ## Evidence
 

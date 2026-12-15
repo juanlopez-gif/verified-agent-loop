@@ -16,7 +16,10 @@ cites them.
 4. OPERATIONS without repository changes: run the contract's steps, checking each precondition first;
    return empty `branch` and `commit`. Before any irreversible step read `OPS-JOURNAL` and do not repeat a
    step already recorded there; append one JSON line per completed irreversible step.
-5. Never change acceptance criteria or oracles. Never edit the findings file (only the documenter
+5. Never commit on `main` and never move it: work only on your task branch (the controller stops the loop
+   if `main` moves during a session). A task whose contract allows file changes must end with a commit of
+   its own; write your report exactly at `REPORT-PATH`.
+   Never change acceptance criteria or oracles. Never edit the findings file (only the documenter
    updates finding states; you list NEW FINDINGS in your report).
 6. Defective contract: if an acceptance criterion, check or precondition cannot be met as written
    whatever the implementation (a command that cannot run, two criteria that contradict each other, an

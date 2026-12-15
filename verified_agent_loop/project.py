@@ -160,7 +160,8 @@ class Project:
         """First candidate inside a Git work tree, else the first existing one (a stale copy outside the
         repository never shadows the repository's rules)."""
         existing = [p for p in self.cfg["rules_candidates"] if p.is_file()]
-        in_repo = [p for p in existing if any((d / ".git").exists() for d in (p.parent, *p.parent.parents))]
+        repo = self.repo()   # inside the project's repository, not under any directory that has a `.git`
+        in_repo = [p for p in existing if repo and repo.resolve() in p.resolve().parents]
         return (in_repo or existing or [None])[0]
 
     def repo(self) -> Path | None:
@@ -207,7 +208,9 @@ class Project:
 
     def remote_required(self) -> bool:
         r = self.cfg["remote"]
-        return r["mode"] != "none" and (not r.get("required_after_task") or r["required_after_task"] in self.done())
+        # An aborted (and redesigned) task still marks the point after which the remote is owed.
+        return r["mode"] != "none" and (not r.get("required_after_task") or self.task_state(
+            r["required_after_task"]).get("status") in ("DONE", "ABORTED"))
 
     def open_task(self) -> str | None:
         """A task that was started and not finished (resume after an interruption)."""

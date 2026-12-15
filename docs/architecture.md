@@ -115,5 +115,6 @@ of usage to another one, once per session (`docs/operations.md`, Usage limits).
 ## Frozen
 
 The architecture is frozen at 1.x. It changes only with evidence from real tasks, a reproducible case
-or a metric showing a problem — not because it "could be better". `loop.py` stays at most 1100 lines and
+or a metric showing a problem — not because it "could be better". `loop.py` stays at most 1100 lines (what
+ties an approval to the integrated tree lives in `guards.py`) and
 is not extended with identities, receipts, leases or agent authentication.

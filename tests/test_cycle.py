@@ -94,7 +94,7 @@ class Mechanical(unittest.TestCase):
         st = e.state("P1-T01")
         self.assertEqual((st["status"], st["impl_attempts"]), ("ABORTED", 3), out)
         self.assertNotIn("abort_cause", st)
-        self.assertIn("CONTRACT_DEFECT reported without a reason", out)
+        self.assertIn("CONTRACT_DEFECT without a reason", out)
 
     def test_lying_commit_rejected(self):
         e = Env()
@@ -195,7 +195,11 @@ class Integration(unittest.TestCase):
 
     def test_main_advanced_runs_integration_check_on_merged_tree(self):
         e = Env(integration_check_command="touch /tmp/val-int-$$ && echo merged-tree-check")
-        e.scenario(implementer=[{"files": TASK_FILES, "advance_main": True}, {"files": {"docs/gate.md": "ok\n"}}])
+        e.scenario(implementer=[{"files": TASK_FILES, "advance_main": True}, {"files": TASK_FILES},   # (relaunched)
+                                {"files": {"docs/gate.md": "ok\n"}}])
+        rc, out = e.run("run")
+        self.assertIn("main moved during session", out)   # 1.6.3: only the controller moves main
+        e.answer("continue")                              # the operator takes that commit as their own
         rc, out = e.run("run")
         log = (e.tmp / "state/tasks/P1-T01/integration_check.log").read_text()
         self.assertIn("merged-tree-check", log)

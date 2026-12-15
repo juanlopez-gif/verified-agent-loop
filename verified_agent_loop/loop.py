@@ -38,12 +38,12 @@ sys.path.insert(0, str(HERE))
 import checks as K  # noqa: E402
 import contract as C  # noqa: E402
 import records as R  # noqa: E402
+import guards as G  # noqa: E402
 from project import (Lock, NeedUser, Project, Stop, auth_check, foreign_processes, git, load_config,  # noqa: E402
                      mem_available_mb, now, preflight_checks, read_json, run, session_context, sha256_bytes, write_json)
 
 CORE_VERSION = (HERE / "VERSION").read_text().strip() if (HERE / "VERSION").exists() else "dev"
 ROLES = ("decider", "implementer", "verifier", "documenter")
-LIMIT_MARKERS = ("usage limit", "limit reached", "rate_limit", "rate limit", "overloaded", "weekly limit")
 METRIC_FIELDS = ("timestamp", "project", "phase", "task_id", "task_type", "risk_level", "complexity", "result",
                  "cycles", "not_ready_count", "env_retries", "interrupted", "failure_types", "files_changed",
                  "net_loc", "new_findings", "duration_seconds", "model_decider", "model_implementer",
@@ -178,9 +178,49 @@ class Controller:
                 "Do not start subagents. Do not merge into main and do not push: the controller does that.\n"
                 "Your LAST message must be only the JSON required by the output schema.\n")
 
-    def session(self, role: str, model: str, prompt: str, want: str = "") -> dict:
-        """One fresh session. Returns the validated report or {'_error': ...}. Usage-limit waits do not count as
-        failures; a model that is missing or out of usage falls back once (provider.fallback), on record."""
+    def session(self, role: str, model: str, prompt: str, again=None) -> dict:
+        """One role session: fresh launches until one is neither refused for usage nor for the model.
+        A model that is missing or out of usage falls back once (provider.fallback), on record; a usage
+        limit without a fallback waits, and asks when the wait is exhausted (it never costs a cycle).
+        `again()` runs before every relaunch and returns why the session must not be started again."""
+        pv, want = self.cfg["provider"], ""
+        while True:
+            res, tag = self._launch(role, model, prompt)
+            res["_model"], res["_wanted"], alt = model, want, pv["fallback"].get(model)
+            if alt and not want and "_error" in res and (res.get("_limit") or G.MODEL_GONE.search(res["_error"])):
+                self.log(f"{role}: model {model} unavailable or out of usage; fallback {alt}: {res['_error'][:200]}")
+                R.session(self.pj, self.phase_id, self.cur_task if role != "decider" else "", role, res)
+                want, model = model, alt
+            elif res.get("_limit"):
+                if self.limit_waited >= pv["max_limit_wait_s"]:
+                    self.ask(f"The usage limit has lasted {self.limit_waited // 3600} h ({res['_error'][:300]}). "
+                             "Answer 'continue' to keep waiting.")
+                    self.limit_waited = 0
+                if not self.limit_waited:   # say it once per wait, with the provider's own words (they give the reset time)
+                    self.notify(f"usage limit reached, waiting and retrying every {pv['limit_wait_s'] // 60} min for up to "
+                                f"{pv['max_limit_wait_s'] // 3600} h: {res['_error'][:300]}")
+                self.activity(f"WAITING FOR THE USAGE LIMIT (waited {self.limit_waited // 60} min): {res['_error'][:300]}")
+                self.limit_waited += pv["limit_wait_s"]
+                self.log(f"{role}: subscription usage limit; waiting {pv['limit_wait_s'] // 60} min (no extra credit)")
+                time.sleep(pv["limit_wait_s"])
+                model, want = want or model, ""
+            else:
+                break
+            if again and (err := again()):   # the first launch may have left work behind: look before repeating
+                res = {"_error": f"not launched again after a refused session: {err}", "_model": model, "_wanted": want}
+                break
+        if "_error" not in res:
+            self.limit_waited = 0
+            errs = C.validate_report(role, {k: v for k, v in res.items() if not k.startswith("_")})
+            if errs:
+                res = {"_error": "invalid report: " + "; ".join(errs[:5]), **{k: v for k, v in res.items()
+                                                                               if k.startswith("_")}}
+        write_json(self.runs / f"{tag}.result.json", res)
+        R.session(self.pj, self.phase_id, self.cur_task if role != "decider" else "", role, res)
+        self.guard_main(f"during session {tag}")
+        return res
+
+    def _launch(self, role: str, model: str, prompt: str) -> tuple[dict, str]:
         self.checkpoint()
         self._wait_memory()
         pv = self.cfg["provider"]
@@ -209,31 +249,18 @@ class Controller:
         with log_path.open("w", encoding="utf-8") as err, out_path.open("w", encoding="utf-8") as so:
             proc = subprocess.Popen(cmd + [prompt], stdout=so, stderr=err, text=True, cwd=str(cwd), env=env)
             self._wait(proc, pv["session_timeout_s"])
-        out = out_path.read_text(encoding="utf-8", errors="ignore")
-        res = self._parse(out, log_path)
+        res = R.parse_result(out_path.read_text(encoding="utf-8", errors="ignore"), log_path)
         res["_seconds"] = round(time.time() - t0, 1)
-        if (alt := pv["fallback"].get(model)) and "_error" in res and (res.get("_limit") or "model" in res["_error"].lower()):
-            self.log(f"{role}: model {model} unavailable or out of usage; fallback {alt}: {res['_error'][:200]}")
-            return self.session(role, alt, prompt, want=model)
-        if res.get("_limit") and self.limit_waited < pv["max_limit_wait_s"]:
-            if not self.limit_waited:   # say it once per wait, with the provider's own words (they give the reset time)
-                self.notify(f"usage limit reached, waiting and retrying every {pv['limit_wait_s'] // 60} min for up to "
-                            f"{pv['max_limit_wait_s'] // 3600} h: {res['_error'][:300]}")
-            self.activity(f"WAITING FOR THE USAGE LIMIT (waited {self.limit_waited // 60} min): {res['_error'][:300]}")
-            self.limit_waited += pv["limit_wait_s"]
-            self.log(f"{role}: subscription usage limit; waiting {pv['limit_wait_s'] // 60} min (no extra credit)")
-            time.sleep(pv["limit_wait_s"])
-            return self.session(role, want or model, prompt)
-        if "_error" not in res:
-            self.limit_waited = 0
-            errs = C.validate_report(role, {k: v for k, v in res.items() if not k.startswith("_")})
-            if errs:
-                res = {"_error": "invalid report: " + "; ".join(errs[:5]), **{k: v for k, v in res.items()
-                                                                               if k.startswith("_")}}
-        res["_model"], res["_wanted"] = model, want
-        write_json(self.runs / f"{tag}.result.json", res)
-        R.session(self.pj, self.phase_id, self.cur_task if role != "decider" else "", role, res)
-        return res
+        return res, tag
+
+    def guard_main(self, when: str) -> None:
+        """Only the controller moves main. A commit a role made there was never verified (review 1.6.2, 02)."""
+        repo = self.pj.repo()
+        cur, was = (git(repo, "rev-parse", "refs/heads/main")[1] if repo else ""), R.load(self.pj)["main"]
+        if was and cur != was:
+            self.ask(G.MAIN_MOVED.format(when=when, was=was, cur=cur))
+            cur = git(repo, "rev-parse", "refs/heads/main")[1]
+        R.save(self.pj, main=cur)
 
     def _wait(self, proc, timeout: int) -> None:
         """Poll the session; KILL_SESSION terminates it (SIGINT, then SIGTERM)."""
@@ -251,27 +278,10 @@ class Controller:
                 raise Stop(f"session terminated ({why})")
             time.sleep(0.5)
 
-    def _parse(self, raw: str, log_path: Path) -> dict:
-        try:
-            data = json.loads(raw)
-        except json.JSONDecodeError:
-            tail = log_path.read_text(errors="ignore")[-2000:].lower() + raw[-2000:].lower()
-            return {"_error": f"no JSON from CLI ({raw[:200]!r})", "_limit": any(m in tail for m in LIMIT_MARKERS)}
-        if isinstance(data, list):
-            data = next((m for m in reversed(data) if isinstance(m, dict) and m.get("type") == "result"), {})
-        usage = data.get("usage") or {}
-        meta = {"_in": usage.get("input_tokens"), "_out": usage.get("output_tokens"),
-                "_cost": data.get("total_cost_usd")}
-        so = data.get("structured_output")
-        if data.get("is_error") or so is None:
-            msg = f"{data.get('subtype')}: {str(data.get('result'))[:300]}"
-            return {"_error": msg, "_limit": any(m in msg.lower() for m in LIMIT_MARKERS), **meta}
-        return {**so, **meta} if isinstance(so, dict) else {"_error": "structured_output is not an object", **meta}
-
-    def role_session(self, st: dict, role: str, model: str, prompt: str) -> dict:
+    def role_session(self, st: dict, role: str, model: str, prompt: str, again=None) -> dict:
         st["in_session"], self.cur_task = role, st["task_id"]
         self.save(st)
-        res = self.session(role, model, prompt)
+        res = self.session(role, model, prompt, again)
         st["in_session"] = None
         self._account(st, role, res)
         self.save(st)
@@ -336,7 +346,7 @@ class Controller:
             else:
                 st = prev or fresh
             st["adopt_commit"] = fresh.get("adopt_commit", "")
-            raw = Path(c["_path"]).read_bytes()
+            raw = self._raw   # the bytes that were validated, not a second read of a file a role can rewrite
             st.update(status="READY", contract_sha256=sha256_bytes(raw), revision=c["revision"], phase=phase["id"],
                       task_type=c["task_type"], risk_level=c["risk_level"], complexity=c["complexity"])
             (self.pj.tasks / tid).mkdir(parents=True, exist_ok=True)
@@ -404,9 +414,13 @@ class Controller:
         if d["action"] == "BLOCKED":
             self.ask(d["reason"])
             return None
-        c = read_json(Path(d["contract_path"]))
-        if not isinstance(c, dict):
-            reasons[:] = [f"contract file {d['contract_path']} missing or not JSON"]
+        try:
+            self._raw = Path(d["contract_path"]).read_bytes()
+            c = json.loads(self._raw)
+        except (OSError, ValueError):
+            c = None
+        if not isinstance(c, dict) or not C.TASK_ID_RE.match(str(c.get("task_id") or "")):
+            reasons[:] = [f"contract file {d['contract_path']} missing, not a JSON object or without a valid task_id"]
             return None
         c["_path"] = d["contract_path"]
         return c
@@ -428,10 +442,10 @@ class Controller:
         if c["phase"] != phase["id"]:
             return [f"contract phase {c['phase']} is not the active phase {phase['id']}"]
         if prev.get("status") != "ABORTED" and prev.get("contract_sha256") and prev.get("revision") and c["revision"] <= prev["revision"] \
-                and sha256_bytes(Path(c["_path"]).read_bytes()) != prev["contract_sha256"]:
+                and sha256_bytes(self._raw) != prev["contract_sha256"]:
             return [f"contract changed without a new revision (current revision {prev['revision']})"]
-        overrides = set(re.findall(r"OVERRIDE-DEPENDENCY: (\S+)", (self.pj.ctl / "INSTRUCTIONS.md").read_text()
-                                   if (self.pj.ctl / "INSTRUCTIONS.md").exists() else ""))
+        ins = self.pj.ctl / "INSTRUCTIONS.md"
+        overrides = G.overrides(ins.read_text(encoding="utf-8") if ins.exists() else "")
         r = C.readiness_gate(c, done_tasks=done, dependency_overrides=overrides)
         if c["task_id"] == phase["gate_task"]:
             r += C.gate_coverage(c, self.pj.plan(), phase["id"], last)
@@ -470,14 +484,21 @@ class Controller:
         repo = Path(im["repo_path"]) if im["repo_path"] else None
         if im["contract_sha256"] != st["contract_sha256"]:
             return "implementer reported a different contract hash"
-        if not Path(im["report_path"]).is_file():
-            return f"implementation report {im['report_path']} does not exist"
+        want = self.pj.tasks / st["task_id"] / f"impl_c{st['impl_attempts']}.md"
+        if not want.is_file() or Path(im["report_path"]).resolve() != want.resolve():
+            return f"implementation report must be written to {want} (reported: {im['report_path']!r})"
         if not im["commit"]:
-            return "declares a branch but no commit" if im["branch"] else None
+            if im["branch"]:
+                return "declares a branch but no commit"
+            return None if c["task_type"] == "OPERATIONS" or not c["scope"]["allowed_files"] else (
+                f"a {c['task_type']} task whose contract allows file changes must deliver a commit (only OPERATIONS, "
+                "or a contract with empty allowed_files, ends without one)")
         if not repo or repo.resolve() != (self.pj.repo() or Path("/nonexistent")).resolve():
             return f"repo {im['repo_path']!r} is not the project repository"
         if git(repo, "cat-file", "-e", f"{im['commit']}^{{commit}}")[0]:
             return f"commit {im['commit']} does not exist"
+        if git(repo, "merge-base", "--is-ancestor", im["commit"], "main")[0] == 0:
+            return f"commit {im['commit'][:12]} is already contained in main: the task delivered nothing of its own"
         if not im["branch"].startswith(f"task/{st['task_id']}-"):
             return f"branch {im['branch']!r} must start with task/{st['task_id']}-"
         if git(repo, "rev-parse", f"refs/heads/{im['branch']}")[1] != im["commit"]:
@@ -547,7 +568,12 @@ class Controller:
         """Task lifecycle: READY -> IMPLEMENTING -> VERIFYING -> VERIFIED -> DOCUMENTING -> INTEGRATING ->
         PUBLISHING -> DONE (or ABORTED). State is persisted after every step; a restart resumes the stage
         and never resets counters. An in-flight session at restart is recorded as an interruption."""
-        c = read_json(Path(st["contract_file"]))
+        cf = Path(st.get("contract_file") or "/nonexistent")
+        if st.get("status") not in G.STAGES or not cf.is_file() or sha256_bytes(cf.read_bytes()) != st.get("contract_sha256"):
+            self.ask(f"{st['task_id']}: its state cannot be trusted (status {st.get('status')!r}; the contract file {cf} "
+                     "must exist and match the hash recorded when it was issued). Restore it and answer 'continue'.")
+            return "RETRY"
+        c = read_json(cf)
         tid, tdir, header = st["task_id"], self.pj.tasks / st["task_id"], self.header(st, c)
         if st.get("in_session"):
             st["interrupted"] += 1
@@ -589,17 +615,19 @@ class Controller:
             h = {**header, "CYCLE": f"{n}/{max_cycles}", "REPORT-PATH": tdir / f"impl_c{n}.md",
                  "BRANCH-PREFIX": f"task/{tid}-", "PREVIOUS-FAIL-REPORT": st.get("last_fail") or "(none)"}
             im = self.role_session(st, "implementer", self.model_for("implementer", c),
-                                   self.prompt("implementer", h, [f"Contract: {st['contract_file']}"]))
+                                   self.prompt("implementer", h, [f"Contract: {st['contract_file']}"]),
+                                   again=lambda: self.preconditions(st, c)[0])
             st["impl_attempts"] = n
             if im.get("commit"):   # kept after an abort so that a redesigned task can adopt the work (adopt_from)
                 st["last_commit"] = {"branch": im.get("branch", ""), "commit": im["commit"]}
-            if not im.get("_error") and im["status"] == "CONTRACT_DEFECT" and im["reason"].strip():
+            if not im.get("_error") and im["status"] == "CONTRACT_DEFECT" and im["reason"].strip() \
+                    and im["contract_sha256"] == st["contract_sha256"]:   # a claim about another contract is not one
                 # The contract itself cannot be met as written: repeating the cycle with the same contract
                 # cannot help, so the task goes straight back to the decider for redesign.
                 return self.to_redesign(st, c, "The implementer", im["reason"],
                                         f"Implementer report: {im.get('report_path') or '(none)'}\n")
             why = im.get("_error") or (f"BLOCKED: {im['reason']}" if im["status"] == "BLOCKED"
-                                       else "CONTRACT_DEFECT reported without a reason" if im["status"] == "CONTRACT_DEFECT"
+                                       else "CONTRACT_DEFECT without a reason or for another contract hash" if im["status"] == "CONTRACT_DEFECT"
                                        else self.check_impl(st, im, c))
             if why:
                 st["failures"].append("IMPLEMENTER")
@@ -660,8 +688,8 @@ class Controller:
                 continue
             errs = [] if vr["contract_sha256"] == st["contract_sha256"] else ["verifier used another contract hash"]
             errs += C.verifier_consistency(vr, c, commit, (st.get("changes") or {}).get("drift", "NONE"))
-            if not Path(vr["report_path"]).is_file():
-                errs.append("verification report file missing")
+            if not (tdir / f"verify_c{n}.md").is_file() or Path(vr["report_path"]).resolve() != (tdir / f"verify_c{n}.md").resolve():
+                errs.append(f"the verification report must be written to {tdir / f'verify_c{n}.md'}")
             st["new_findings"] = st.get("new_findings", 0) + vr.get("new_findings", 0)
             st["scientific_result"] = vr["scientific_result"]
             if vr["verdict"] == "FAIL" and vr["cause"] == "ENVIRONMENT":
@@ -676,9 +704,11 @@ class Controller:
                 err = None
                 if c["risk_level"] in ("HIGH", "CRITICAL") and commit:   # full suite only for repository changes
                     err = self.run_checks(st, c, commit, "full")
-                err = err or self.run_checks(st, c, commit or "HEAD", "mechanical")
-                if c["task_id"] == (self.cfg["plan"].get("plan_task") or "") and self.cfg["plan"].get("source") == "generated":
-                    err = err or self._check_plan(commit)
+                err = err or self.run_checks(st, c, commit or "main", "mechanical")
+                pl = self.cfg["plan"]   # the plan is validated whenever a task writes it, not only the first time
+                if pl.get("source") == "generated" and commit and (c["task_id"] == pl.get("plan_task") or pl.get(
+                        "plan_file") in ((st.get("changes") or {}).get("files") or [])):
+                    err = err or G.plan_at(self.cfg, self.pj.repo(), commit)
                 if err:
                     vr = {**vr, "verdict": "FAIL", "cause": "REGRESSION"}
                     errs = [err]
@@ -695,17 +725,6 @@ class Controller:
             self.save(st)
             return "FAIL"
 
-    def _check_plan(self, commit: str) -> str | None:
-        rc, txt = git(self.pj.repo(), "show", f"{commit}:{self.cfg['plan']['plan_file']}")
-        if rc:
-            return "plan file not present in the verified commit"
-        try:
-            plan = json.loads(txt)
-        except json.JSONDecodeError:
-            return "plan file is not JSON"
-        errs = C.validate_plan(plan, Path(self.cfg["brief_file"]).read_text(encoding="utf-8"))
-        return "plan invalid: " + "; ".join(errs[:5]) if errs else None
-
     # ---------------------------------------------------------------- document, integrate, publish
     def finish(self, st: dict, c: dict, phase: dict, header: dict) -> str:
         tid, tdir, repo = st["task_id"], self.pj.tasks / st["task_id"], self.pj.repo()
@@ -718,7 +737,7 @@ class Controller:
                  "SCIENTIFIC-RESULT": st.get("scientific_result"),
                  "FINDINGS-FILE": self.cfg["findings_file"]}
             if is_gate:
-                write_json(tdir / "phase_metrics.json", self.phase_metrics(phase["id"]))
+                write_json(tdir / "phase_metrics.json", R.phase_metrics(self.pj, phase["id"]))
                 h.update({"PHASE-GATE": phase["id"], "PHASE-METRICS": tdir / "phase_metrics.json",
                           "HEALTH-REPORT": self.cfg["health_report_path"].format(phase=phase["id"])})
             if st.get("doc_reject"):   # a retried documenter is told why its previous commit was refused
@@ -756,6 +775,8 @@ class Controller:
                 self.save(st)
                 self.ask(f"{tid}: publication not confirmed: {err}")
                 return "RETRY"
+        if st["status"] != "PUBLISHING":   # every path to DONE goes through integration and publication
+            raise Stop(f"{tid}: cannot be DONE from status {st['status']!r}")
         for b in {(st.get("impl") or {}).get("branch"), (st.get("doc") or {}).get("branch")} - {None, ""}:
             if repo and st.get("merge_sha"):
                 git(repo, "branch", "-d", b)
@@ -772,8 +793,13 @@ class Controller:
             return f"documentation commit is not the head of {branch}"
         if git(repo, "status", "--porcelain")[1]:
             return "working tree not clean after documentation"
-        _, names = git(repo, "diff", "--name-only", f"{base}..{doc['doc_commit']}")
-        non_doc = [f for f in names.splitlines() if f and not self.is_doc(f)]
+        rc, names = G.names(repo, f"{base}..{doc['doc_commit']}")
+        if rc:
+            return "cannot list what the documentation commit changes"
+        non_doc = [f for f in names if not self.is_doc(f)]
+        if (ctl := [f for f in names if C.match_any(f, G.control_files(self.cfg, self.pj))]):
+            return (f"the documentation commit changes {ctl}, which govern the loop (plan, rules, invariants): the "
+                    "documenter never changes them; that takes a task whose contract allows it, and its verification")
         if is_gate:
             hp = self.cfg["health_report_path"].format(phase=phase["id"])
             if git(repo, "cat-file", "-e", f"{doc['doc_commit']}:{hp}")[0]:
@@ -782,8 +808,7 @@ class Controller:
         # the contract scope and budget (documentation is the documenter's own scope). Metrics are recomputed.
         mb = git(repo, "merge-base", "main", doc["doc_commit"])[1]
         if st.get("verified_commit"):   # the documenter's right to the findings file never covers the implementer
-            _, impl_names = git(repo, "diff", "--name-only", f"{mb}..{st['verified_commit']}")
-            if self.cfg["findings_file"] in impl_names.splitlines():
+            if self.cfg["findings_file"] in G.names(repo, f"{mb}..{st['verified_commit']}")[1]:
                 return f"the verified implementation touches the findings file {self.cfg['findings_file']}"
         owned = tuple(self.cfg["documenter_owned_docs"]) + (
             (self.cfg["health_report_path"].format(phase=phase["id"]),) if is_gate else ())
@@ -794,8 +819,7 @@ class Controller:
                     f"over budget {fin['over_budget']} (scope changes need a contract revision)")
         if non_doc:   # documentation touched executable content: the integrated tree must be re-verified
             self.log(f"{st['task_id']}: documenter changed non-doc files {non_doc}; re-verifying")
-            st["impl"]["commit"] = doc["doc_commit"]
-            if self.verify(st, c, header, doc["doc_commit"]) != "PASS":
+            if self.verify(st, c, header, doc["doc_commit"]) != "PASS":   # verified_commit stays the approved one
                 return f"re-verification after documentation changes failed ({non_doc})"
         return None
 
@@ -803,10 +827,12 @@ class Controller:
         """Merge in a temporary worktree; run checks on the tree that will be integrated if main moved
         or the risk requires it; then fast-forward main. A stale PASS never accepts a different tree."""
         repo, tid = self.pj.repo(), st["task_id"]
-        head = (st.get("doc") or {}).get("doc_commit") or (st.get("impl") or {}).get("commit")
+        head = (st.get("doc") or {}).get("doc_commit") or st.get("verified_commit")
         if not head:
             st["status"] = "PUBLISHING"
             return None
+        if (err := G.approved(repo, st, head, self.is_doc)):
+            return err
         if st.get("merge_sha") and not git(repo, "merge-base", "--is-ancestor", st["merge_sha"], "main")[0]:
             st["status"] = "PUBLISHING"   # already merged before an interruption
             return None
@@ -825,23 +851,16 @@ class Controller:
             if rc:
                 return f"merge conflict: {out[:300]}"
             merge_sha = git(wt, "rev-parse", "HEAD")[1]
-            _, names = git(repo, "diff", "--name-only", f"{main}...{head}")
-            code = [f for f in names.splitlines() if f and not self.is_doc(f)]
-            need = moved or (c["risk_level"] in ("HIGH", "CRITICAL") and bool(code))
-            cmd = self.cfg.get("integration_check_command") or self.cfg.get("full_test_command")
-            if need and moved and not cmd:
-                return "main has commits the verified head lacks and no integration_check_command is configured (fail closed)"
-            if need and cmd:
-                rc, out = run(cmd, cwd=wt, timeout=c["resource_limits"].get("wall_clock_s", 3600))
-                (self.pj.tasks / tid / "integration_check.log").write_text(out)
-                if rc:
-                    return f"integration check failed on the merged tree ({cmd})"
+            code = [f for f in G.names(repo, f"{main}...{head}")[1] if not self.is_doc(f)]
+            if (err := G.merged_checks(self.cfg, c, wt, moved, bool(code), self.pj.tasks / tid / "integration_check.log")):
+                return err
         finally:
             git(repo, "worktree", "remove", "--force", str(wt))
             shutil.rmtree(tmp, ignore_errors=True)
         if git(repo, "checkout", "main")[0] or git(repo, "merge", "--ff-only", merge_sha)[0]:
             return "fast-forward of main failed"
         st["merge_sha"], st["status"] = merge_sha, "PUBLISHING"
+        R.save(self.pj, main=merge_sha)
         self._op(st, {"op": "merge", "sha": merge_sha})
         self.save(st)
         return None
@@ -872,7 +891,7 @@ class Controller:
                                                                      st["merge_sha"], f"{r['name']}/main")[0]):
             return None   # already published (e.g. before an interruption)
         rng = f"{remote_main}..{st['merge_sha']}" if remote_main else st["merge_sha"]
-        err = self.push_gate(repo, rng)
+        err = G.push_gate(self.cfg, repo, rng)
         if err:
             return f"push gate: {err}"
         rc, out = git(repo, "push", r["name"], f"{st['merge_sha']}:refs/heads/main", timeout=600)
@@ -885,33 +904,14 @@ class Controller:
             return f"push not received by the remote (rc {rc}): {out[:200]}; local main keeps the merge"
         return f"ambiguous remote state (remote main {got}); reconcile manually"
 
-    def push_gate(self, repo, rng: str) -> str | None:
-        r = self.cfg["remote"]
-        if r["mode"] == "github_private":
-            url = git(repo, "config", "--get", f"remote.{r['name']}.url")[1]
-            m = re.search(r"github\.com[:/]([^/]+)/([^/]+?)(?:\.git)?/?$", url)
-            if not m:
-                return f"cannot verify visibility: remote is not a GitHub repository ({url!r})"
-            rc, vis = run([self.cfg.get("gh_executable", "gh"), "repo", "view", f"{m[1]}/{m[2]}", "--json",
-                           "visibility", "-q", ".visibility"], timeout=60)
-            if rc or vis.strip().upper() != "PRIVATE":
-                return f"remote not verified PRIVATE ({vis.strip()[:100]})"
-        _, objs = git(repo, "rev-list", "--objects", rng)
-        if objs:
-            rc, sizes = run(["git", "-C", str(repo), "cat-file", "--batch-check=%(objecttype) %(objectsize) %(rest)"],
-                            inp="\n".join(o.split()[0] for o in objs.splitlines()))
-            if rc:
-                return "cannot measure object sizes"
-            big = [ln for ln in sizes.splitlines() if ln.startswith("blob ") and int(ln.split()[1]) > r["max_blob_mb"] << 20]
-            if big:
-                return f"blobs larger than {r['max_blob_mb']} MB: {big[:3]}"
-        cmd = [a.replace("{range}", rng).replace("{repo}", str(repo)) for a in r["scanner_cmd"]]
-        rc, out = run(cmd, timeout=900)
-        if rc == r["scanner_found_exit"]:
-            return "secret scanner found possible secrets"
-        if rc != 0:
-            return f"secret scanner did not complete (rc {rc}: {out[:150]}); failing closed"
-        return None
+    def post_merge(self, tid: str, sha: str) -> None:
+        R.save(self.pj, post_merge=[tid, sha])   # owed until it has an answer: a cut here repeats it on start
+        pm, det = K.post_merge(self.cfg, self.pj, tid, sha)
+        R.save(self.pj, post_merge=None)
+        if pm in ("RED", "UNKNOWN"):
+            self.log(f"{tid}: post-merge check {pm} — {det[:300]}")
+        if pm == "RED":
+            self.notify(f"main is RED after {tid}: {det[:300]}")
 
     def _op(self, st: dict, op: dict) -> None:
         with (self.pj.tasks / st["task_id"] / "ops.jsonl").open("a") as fh:
@@ -944,20 +944,6 @@ class Controller:
                 w.writeheader()
             w.writerow(row)
 
-    def phase_metrics(self, phase: str) -> dict:
-        rows = []
-        if self.pj.metrics.exists():
-            with self.pj.metrics.open() as fh:
-                rows = list(csv.DictReader(fh))
-        rows = [r for r in rows if r["phase"] == phase]
-        done = [r for r in rows if r["result"] == "DONE"]
-        return {"phase": phase, "main_commit": git(self.pj.repo(), "rev-parse", "main")[1] if self.pj.repo() else None,
-                "tasks_done": len(done), "tasks_aborted": sum(r["result"] == "ABORTED" for r in rows),
-                "first_cycle_pass_rate": round(sum(r["cycles"] == "1" for r in done) / len(done), 3) if done else None,
-                "average_cycles": round(sum(int(r["cycles"]) for r in done) / len(done), 2) if done else None,
-                "not_ready_total": sum(int(r["not_ready_count"]) for r in rows),
-                "health_targets": "see docs/verification.md, Metrics (indicators, not guarantees)"}
-
     def _wait_foreign(self) -> None:
         waited = 0
         while (fp := foreign_processes(self.cfg, self.run_id)):
@@ -984,6 +970,8 @@ class Controller:
             mem = R.load(self.pj)   # survives a restart: the question being asked and the aborts in a row
             aborts = mem["aborts"]
             self.notify(f"controller started (core {CORE_VERSION})")
+            if mem["post_merge"]:   # the controller was cut during the check of a merge: it is owed
+                self.post_merge(*mem["post_merge"])
             if mem["pending_question"]:
                 self.log("a question was pending when the controller stopped: asking it again")
                 self.open_st = self.tstate(self.pj.open_task() or "") or None   # it may be about the open task
@@ -993,10 +981,21 @@ class Controller:
                     self.to_redesign(self.open_st, None, "The operator", str(why))
                 self.open_st = None
                 aborts = R.save(self.pj, aborts=0)["aborts"]
+                if mem["pending_question"].startswith("main moved"):   # answered: main is where the operator left it
+                    R.save(self.pj, main=git(self.pj.repo(), "rev-parse", "refs/heads/main")[1])
             for _ in range(max_tasks):
                 self.checkpoint()
                 self._wait_foreign()
+                self.guard_main("while no session was running")
+                red = self.pj.ctl / "MAIN_RED.md"
+                if (bad := G.state_problems(self.pj) or [G.plan_problem(self.cfg, self.pj)])[0]:
+                    self.ask(f"The controller's own records cannot be trusted: {'; '.join(bad)[:800]}. Restore them and answer 'continue'.")
+                    continue
                 phase, last = self.pj.active_phase()
+                if phase is None and red.exists():
+                    self.ask(f"Every phase gate is DONE but main is RED ({red}): the project is not closed. Repair main, "
+                             "delete that file when its check is green and answer 'continue'.")
+                    continue
                 if phase is None:
                     self.status("All phases closed.")
                     return EXIT_OK
@@ -1018,11 +1017,7 @@ class Controller:
                     result = self.to_redesign(st, None, "The operator", str(why))
                 self.open_st = None
                 if result == "DONE":
-                    pm, det = K.post_merge(self.cfg, self.pj, st["task_id"], st.get("merge_sha") or "")
-                    if pm in ("RED", "UNKNOWN"):
-                        self.log(f"{st['task_id']}: post-merge check {pm} — {det[:300]}")
-                    if pm == "RED":
-                        self.notify(f"main is RED after {st['task_id']}: {det[:300]}")
+                    self.post_merge(st["task_id"], st.get("merge_sha") or "")
                 aborts = aborts + 1 if result == "ABORTED" else 0 if result == "DONE" else aborts
                 R.save(self.pj, aborts=aborts)
                 if aborts >= 2:
@@ -1030,7 +1025,7 @@ class Controller:
                              "Retries without progress must end in diagnosis and redesign: how should we continue?")
                     aborts = R.save(self.pj, aborts=0)["aborts"]
                 if result == "DONE" and st["task_id"] == phase["gate_task"]:
-                    self.log(f"PHASE CLOSED: {phase['id']}")
+                    self.log(f"PHASE CLOSED: {phase['id']}" + (" (main is RED: the next task must repair it)" if (self.pj.ctl / "MAIN_RED.md").exists() else ""))
                     self.notify(f"phase {phase['id']} closed")
                     if phase["id"] == self.cfg.get("stop_after_phase"):
                         self.status(f"Phase {phase['id']} closed: configured stop point reached.")

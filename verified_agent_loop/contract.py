@@ -57,7 +57,15 @@ def match_any(path: str, globs: list[str]) -> bool:
 # --------------------------------------------------------------------------- contract
 def validate_contract(c: Any, *, known_invariants: set[str], code_globs: list[str],
                       doc_globs: list[str]) -> list[str]:
-    """Structural + type-specific validation. Returns a list of errors (empty = valid)."""
+    """Structural + type-specific validation. Returns a list of errors (empty = valid). A field of the
+    wrong shape is an error of the contract, never an exception of the controller."""
+    try:
+        return _validate(c, known_invariants, code_globs, doc_globs)
+    except (TypeError, KeyError, AttributeError, ValueError, IndexError) as exc:
+        return [f"contract has a field of the wrong shape ({type(exc).__name__}: {str(exc)[:160]})"]
+
+
+def _validate(c: Any, known_invariants: set[str], code_globs: list[str], doc_globs: list[str]) -> list[str]:
     if not isinstance(c, dict):
         return ["contract is not a JSON object"]
     e: list[str] = []
@@ -320,6 +328,8 @@ def verifier_consistency(v: dict, c: dict, impl_commit: str, mech_drift: str) ->
         if v["scope_drift"] == "UNAUTHORIZED" or mech_drift == "UNAUTHORIZED":
             e.append("PASS with unauthorized scope drift")
         got = {i["id"]: i["result"] for i in v["invariants"]}
+        if len(got) != len(v["invariants"]):
+            e.append("an invariant is reported more than once (one result per invariant)")
         for inv in c.get("affected_invariants", []):
             if got.get(inv) != "PASS":
                 e.append(f"affected invariant {inv} not reported PASS")

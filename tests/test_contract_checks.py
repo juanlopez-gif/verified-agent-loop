@@ -62,7 +62,7 @@ class DryRun(unittest.TestCase):
         rc, out = e.run("run", "--max-tasks", "1")
         st = e.state("P1-T01")
         self.assertIn("needs at least one entry in mechanical_checks that fails on the base state", out)
-        self.assertIn("every mechanical check already passes on the base state", out)
+        self.assertIn("no mechanical check was seen to fail on the base state", out)
         self.assertEqual((st["status"], st["not_ready_count"], st["impl_attempts"]), ("DONE", 2, 1), out)
         self.assertEqual(impl_sessions(e), 1)
         dr = json.loads((e.tmp / "state/tasks/P1-T01/dry_run.json").read_text())
@@ -180,7 +180,7 @@ class DeciderForm(unittest.TestCase):
         self.assertIn("FAILS_ON_BASE", out)
         rc, out = check("--dry-run", mechanical_checks=[{"cmd": "true", "expect_exit": 0}])
         self.assertEqual(rc, 1)
-        self.assertIn("already passes on the base state", out)
+        self.assertIn("no mechanical check was seen to fail on the base state", out)
 
 
 class PostMerge(unittest.TestCase):

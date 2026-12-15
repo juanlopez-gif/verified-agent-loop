@@ -30,6 +30,9 @@ the affected files and related tests, and the invariants file.
    SCOPE DRIFT, DEFINITION OF DONE, ACCEPTANCE CRITERIA, MANDATORY TESTS, ADVERSARIAL TESTS, AFFECTED
    INVARIANTS, REGRESSIONS, ENGINEERING VERDICT, SCIENTIFIC RESULT, NEW FINDINGS, VERDICT, CAUSE.
 
+Write your report exactly at `REPORT-PATH` (the controller rejects a PASS whose report is elsewhere) and give
+one result per invariant. Never commit on `main`.
+
 JSON: report_schema_version=1, contract_sha256, verified_commit (= VERIFY-COMMIT), verdict, cause (NONE if
 PASS), engineering_verdict, scientific_result, scope_drift, definition_of_done_met, invariants
 [{id, result}], new_findings (count), report_path, reason.

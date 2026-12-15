@@ -20,7 +20,10 @@ must edit (project state, changelog, findings file).
    test and CI result, repository size, dependency count, known dead code, reproducibility status,
    canonical benchmark status, process observations). A negative scientific result is not a health
    failure. Do not run a new general audit.
-4. Never change figures or solver statuses, never claim without evidence.
+4. Never change figures or solver statuses, never claim without evidence. Never change the files that
+   govern the loop (the rules file, the invariants file, the plan or a phase plan): the controller refuses
+   a documentation commit that touches them. If one of them is wrong, say so as a NEW FINDING.
+   Never commit on `main`: only on `BRANCH`.
 5. Report at `REPORT-PATH`: TASK, VERDICT CONFIRMED, FILES DOCUMENTED, CHANGELOG/STATE/FINDINGS UPDATED,
    DOC COMMIT, READY FOR MERGE GATE.
 

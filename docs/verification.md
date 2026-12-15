@@ -149,6 +149,40 @@ because a local gate can pass in an environment that a clean install does not re
 - Engineering verdict and scientific result are separate; a negative scientific result is valid
   **[Checked]** for the fields, **[Instructed]** for the interpretation.
 
+## What reaches main is what was approved
+
+The role sessions share the repository and the permissions of the controller. Their independence is in the
+conversation; the controller supplies the rest (`guards.py`, added in 1.6.3 after the independent review
+in `docs/review-1.6.2.md`):
+
+- The commit that is merged is the verified commit, or documentation on top of it **[Checked]**. A
+  documentation commit that fails its re-verification never replaces the approved commit, and a retry
+  cannot publish it.
+- Only the controller moves `main` **[Checked]**. Its position is recorded after every merge and compared
+  after every session and before every task; if it moved, the controller asks before doing anything else.
+- A task whose contract allows file changes must deliver a commit of its own, not one already in `main`
+  **[Checked]**. Only OPERATIONS, or a contract with empty `allowed_files`, ends without one, and its
+  mechanical checks then run on `main`, not on whatever branch is checked out.
+- Diffs are read with both ends of a rename **[Checked]**: a source file moved into documentation is a
+  deleted source file, measured against scope and re-verified.
+- The rules file, the invariants file, the plan and the phase plans (plus the project's `control_files`)
+  are never changed by the Documenter **[Checked]**. A generated plan that is missing or invalid after
+  its task was DONE stops the loop instead of reading as "no phases left".
+- The task type and `read_only_files` apply to the paths that really changed **[Checked]**, not only to
+  the patterns of `allowed_files`. A path named literally in `allowed_files` is the exception to a
+  read-only pattern (`tests/**` read-only, `tests/test_x.py` allowed); an allowed pattern is not.
+- A Verifier report must be at the path it was assigned and give one result per invariant **[Checked]**.
+- The contract file is compared with its recorded hash every time a task is resumed **[Checked]**.
+- If `main` has commits the verified head lacks, the contract's own mechanical checks run on the merged
+  tree before `main` advances, and a HIGH/CRITICAL change of code gets the full suite there **[Checked]**.
+- A push goes to one address, the one the remote is read from **[Checked]** (a `pushurl` or a
+  `pushInsteadOf` rule blocks publication).
+
+Not covered, by design or for now: the roles still have write access to the repository (the guards detect
+a move of `main`, they do not prevent it); `mandatory_tests` and `acceptance_criteria[].check` are text for
+the Verifier, the controller runs only `mechanical_checks`; the Decider chooses the task type and the
+risk, and can propose a phase gate before any other task.
+
 ## Integration and publication
 
 - Merge `--no-ff` in a temporary worktree, then fast-forward `main`; a stale PASS never accepts a

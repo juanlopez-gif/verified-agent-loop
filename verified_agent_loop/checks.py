@@ -107,6 +107,11 @@ def lint(c: dict, cfg: dict | None = None, repo=None) -> list[str]:
     both = [a for a in sc.get("allowed_files", []) if C.match_any(a, sc.get("forbidden_paths", []))]
     if both:
         e.append(f"scope contradiction: {both} are in allowed_files and also covered by forbidden_paths")
+    both = [a for a in sc.get("allowed_files", []) if a in sc.get("read_only_files", [])]
+    if both:
+        e.append(f"scope contradiction: {both} are in allowed_files and also in read_only_files (a file the "
+                 "task may change is not read-only; to protect a tree and change one file in it, list the "
+                 "tree in read_only_files and the file, by its exact path, in allowed_files)")
     return e
 
 
@@ -165,13 +170,15 @@ def measure(cfg: dict, repo, base: str, head: str, c: dict, doc_exempt: bool = F
     the documenter."""
     def is_doc(path: str) -> bool:   # documentation = doc_globs and NOT code_globs (code takes priority)
         return C.match_any(path, cfg["doc_globs"]) and not C.match_any(path, cfg["code_globs"])
-    _, names = git(repo, "diff", "--name-only", f"{base}..{head}")
-    all_files = [f for f in names.splitlines() if f]
+    # --no-renames: a moved file is a deletion and an addition, and both paths are measured (a source file
+    # moved into documentation is a deleted source file). A range git cannot diff is out of scope, not empty.
+    rc, names = git(repo, "diff", "--no-renames", "--name-only", "-z", f"{base}..{head}")
+    all_files = [f for f in names.split("\0") if f] if rc == 0 else [f"(git could not diff {base}..{head})"]
     files = [f for f in all_files if not (doc_exempt and is_doc(f))]
-    _, num = git(repo, "diff", "--numstat", f"{base}..{head}")
+    _, num = git(repo, "diff", "--no-renames", "--numstat", f"{base}..{head}")
     net = sum(int(a) - int(d) for a, d, path in (ln.split("\t", 2) for ln in num.splitlines())
               if a != "-" and path in files)
-    _, patch = git(repo, "diff", "-U0", f"{base}..{head}")
+    _, patch = git(repo, "diff", "--no-renames", "-U0", f"{base}..{head}")
     added, cur = {}, None
     for ln in patch.splitlines():
         if ln.startswith("+++ b/"):
@@ -192,10 +199,18 @@ def measure(cfg: dict, repo, base: str, head: str, c: dict, doc_exempt: bool = F
     # to keep the implementer away. It must still be genuine documentation.
     findings = cfg["findings_file"]
     own = {f for f in (findings, *doc_owned) if doc_exempt and is_doc(f)}
+    # The task type and the read-only list are rules about the paths that really changed, not about the
+    # patterns of allowed_files: `docs/**` in a DOCUMENTATION task does not allow docs/tool.py. Contracts
+    # commonly protect a tree (`tests/**` read-only) and name the files the task may change in it: a path
+    # named literally in allowed_files is the exception to a read-only pattern, a pattern is not.
+    t, ro = c.get("task_type"), [g for g in sc.get("read_only_files") or []]
+    literal = set(sc["allowed_files"])
     bad = [f for f in all_files
            if (f == findings and f not in own)
            or (f != findings and f not in own and C.match_any(f, sc["forbidden_paths"]))
-           or (f in files and not C.match_any(f, sc["allowed_files"]))]
+           or (f in files and (not C.match_any(f, sc["allowed_files"]) or (C.match_any(f, ro) and f not in literal)
+                               or (t == "DOCUMENTATION" and not is_doc(f))
+                               or (t == "OPERATIONS" and C.match_any(f, cfg["code_globs"]))))]
     b, over = c["complexity_budget"], []
     meas = {"max_files_changed": len(files), "max_net_loc": net, "max_new_dependencies": deps,
             "max_new_cli_flags": flags if rx else None, "max_new_config_fields": cfields}
@@ -248,6 +263,9 @@ def base_mismatch(m: dict, cls: str, out: str, required: bool) -> str:
     """Compare what a check did on the base state with what the contract says it does there. A check that
     fails before the task is done must fail for the reason the decider gives (`base_output`): a check that
     fails for another reason is testing something else, usually itself."""
+    if cls == "TIMEOUT" and m.get("on_base") == "fail":
+        return ("is declared on_base=\"fail\" but it timed out on the base state: a timeout shows neither a "
+                "pass nor the declared failure. Make the check faster than dry_run.timeout_s")
     if cls not in ("PASSES_ALREADY", "FAILS_ON_BASE"):
         return ""   # could not run or timed out: nothing to compare
     exp, did = m.get("on_base"), "passes" if cls == "PASSES_ALREADY" else "fails"
@@ -273,7 +291,7 @@ def dry_run(cfg: dict, pj: Project, c: dict, tdir: Path, start: str = "") -> lis
     if not dr["enabled"] or c["task_type"] in dr["skip_task_types"]:
         return []
     need_fail = c["task_type"] in dr["require_failing_check_for"]
-    if not checks:
+    if not checks and not c.get("check_self_tests"):
         return missing_check(cfg, c)
     repo, reasons, rows, tests = pj.repo(), [], [], []
     need_decl = dr["declare_base"] == "always" or (dr["declare_base"] == "adopted" and bool(start))
@@ -314,10 +332,11 @@ def dry_run(cfg: dict, pj: Project, c: dict, tdir: Path, start: str = "") -> lis
         if repo:
             git(repo, "worktree", "remove", "--force", str(tmp / "wt"))
         shutil.rmtree(tmp, ignore_errors=True)
-    if need_fail and not reasons and not any(r["class"] in ("FAILS_ON_BASE", "TIMEOUT") for r in rows):
-        reasons.append(f"every mechanical check already passes on the base state ({len(rows)} run), so none of "
-                       f"them tells a finished {c['task_type']} from an unstarted one: add a check that fails now "
-                       "and passes when the task is done")
+    reasons += [] if checks else missing_check(cfg, c)
+    if need_fail and not reasons and not any(r["class"] == "FAILS_ON_BASE" for r in rows):   # a timeout is not a failure
+        reasons.append(f"no mechanical check was seen to fail on the base state ({len(rows)} run; a check that "
+                       f"times out proves nothing), so none of them tells a finished {c['task_type']} from an "
+                       "unstarted one: add a check that fails now and passes when the task is done")
     write_json(tdir / "dry_run.json", {"at": now(), "base": start or "main", "task_type": c["task_type"],
                                        "accepted": not reasons, "checks": rows, "self_tests": tests})
     return reasons
