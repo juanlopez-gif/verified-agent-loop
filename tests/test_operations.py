@@ -1,4 +1,5 @@
 """1.5.0 — operating the loop unattended: notifications, live status, memory, service (docs/operations.md)."""
+import json
 import os
 import stat
 import subprocess
@@ -45,6 +46,37 @@ class Notifications(unittest.TestCase):
         rc, log = e.run("run")
         self.assertEqual(rc, 0, log)
         self.assertIn("demo: stopped: STOP requested", out.read_text().splitlines())
+
+    def _critical(self, e, verifier):
+        crit = {"risk_level": "CRITICAL", "affected_invariants": ["INV-002"],
+                "critical_controls": {"independent_evidence": "enumeration", "backup_precondition": "NOT_APPLICABLE: none",
+                                      "fresh_environment": "NOT_APPLICABLE: no packaging change"}}
+        e.cfg["provider"]["models"] = {"verifier": {"routine": "opus", "hard": "opus", "critical": "fable"}}
+        e.write_cfg()
+        e.scenario(decider=[{"contract": crit}, GATE], verifier=verifier)
+        rc, log = e.run("run", "--max-tasks", "1", extra_env={"FAKE_FABLE_LIMIT": "1"})
+        rows = [json.loads(x) for x in (e.tmp / "state" / "sessions.jsonl").read_text().splitlines()]
+        return log, [r for r in rows if r.get("wanted")]
+
+    def test_a_model_out_of_usage_falls_back_at_once_and_the_session_is_on_record(self):
+        e = Env(provider={"limit_wait_s": 1, "max_limit_wait_s": 60})
+        log, subs = self._critical(e, [{}])
+        self.assertEqual(e.state("P1-T01")["status"], "DONE", log)
+        self.assertIn("out of usage; fallback opus", log)
+        self.assertNotIn("subscription usage limit; waiting", log)
+        self.assertEqual([(r["task_id"], r["role"], r["wanted"], r["model"], r["ok"]) for r in subs],
+                         [("P1-T01", "verifier", "fable", "opus", True)])
+        rc, out = e.run("usage")
+        self.assertIn("sessions run by a fallback model (1):", out)
+        self.assertIn("wanted fable, ran opus", out)
+
+    def test_when_the_fallback_model_is_out_of_usage_too_the_loop_waits_and_asks_for_the_wanted_model_again(self):
+        e = Env(provider={"limit_wait_s": 1, "max_limit_wait_s": 60})
+        log, subs = self._critical(e, [{}, {"error": "You've hit your weekly limit · resets Dec 10, 7am"}, {}])   # steps 0 and 2 never run: fable
+        self.assertEqual(e.state("P1-T01")["status"], "DONE", log)
+        self.assertIn("subscription usage limit; waiting", log)
+        self.assertEqual(e.calls().count("verifier fable"), 2, e.calls())
+        self.assertEqual([(r["model"], r["ok"]) for r in subs], [("opus", True)], subs)   # waits are not sessions
 
     def test_a_usage_limit_wait_is_notified_once_and_the_loop_goes_on(self):
         e = Env(provider={"limit_wait_s": 1, "max_limit_wait_s": 60})

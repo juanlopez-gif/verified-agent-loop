@@ -125,6 +125,13 @@ With a subscription, sessions are limited by your plan's usage limits. When the 
 controller waits (`limit_wait_s`, up to `max_limit_wait_s`) without consuming a cycle. Nothing is billed
 per call by the controller; it never switches to API billing.
 
+If the limited model has an entry in `provider.fallback`, the session runs on the fallback model at once
+and the wait starts only if that one is limited too. Each later session asks for the configured model
+first, so nothing has to be changed back. A session run by a fallback model has `"wanted"` in its line of
+`sessions.jsonl`, and `usage` ends with the list of them: time, task, role, model wanted and model that
+ran. Use that list to review the work once the configured model is back; the prompt, report and log of
+each session stay in `<state_dir>/runs/`.
+
 ## Running an example with real Claude Code
 
 This uses your subscription's usage limits (a few sessions). Requirements: Claude Code installed and

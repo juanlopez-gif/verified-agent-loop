@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.6.2 — a model that is out of usage falls back, and the session is on record
+
+A plan can limit one model on its own. Until now a usage limit always meant waiting, so a role configured
+for a limited model kept the loop waiting for days even though `provider.fallback` named a substitute.
+
+- **A usage limit on a model with a fallback uses the fallback at once.** Before, `provider.fallback`
+  applied only to a model the login does not have. The wait (`limit_wait_s`) now starts only when the
+  fallback is limited too, or when the model has none; after a wait the configured model is tried again.
+  Every later session still asks for the configured model first, so it comes back on its own.
+- **Sessions run by a fallback model are on record.** Their line in `sessions.jsonl` carries
+  `"wanted": "<configured model>"` next to `"model"`, and `usage` lists them (time, task, role), so they
+  can be reviewed when the configured model is available again. `PROGRESS.md` has the provider's message.
+- Change of behaviour: a project that maps a model in `provider.fallback` no longer waits for that
+  model's limit. To keep waiting, remove the mapping.
+
 ## 1.6.1 — a task that cannot start goes back to the decider; preconditions are tested like checks
 
 In two days one consumer project had six defective contracts. In three of them the implementer could not

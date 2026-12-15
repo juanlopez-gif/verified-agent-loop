@@ -101,8 +101,8 @@ Otherwise it stops with zero model calls. It never reads or extracts tokens and 
 another billing mode or provider.
 
 Model selection: `provider.models.<role>.<complexity>` and `decider_model` (Claude Code aliases such as
-`opus`, `sonnet`, `haiku`, `fable`, or full names); `provider.fallback` maps an unavailable model to
-another one once.
+`opus`, `sonnet`, `haiku`, `fable`, or full names); `provider.fallback` maps a model that is unavailable or out
+of usage to another one, once per session (`docs/operations.md`, Usage limits).
 
 ## Concurrency and safety rails
 

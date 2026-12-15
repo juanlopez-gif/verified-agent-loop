@@ -84,6 +84,10 @@ if model == "fable" and os.environ.get("FAKE_NO_FABLE"):
     print(json.dumps({"type": "result", "subtype": "error_during_execution", "is_error": True,
                       "result": "model not available for this account: fable"}))
     sys.exit(1)
+if model == "fable" and os.environ.get("FAKE_FABLE_LIMIT"):
+    print(json.dumps({"type": "result", "subtype": "error_during_execution", "is_error": True,
+                      "result": "You've hit your weekly limit for Fable · resets Dec 20, 7am"}))
+    sys.exit(1)
 scen = json.loads(Path(os.environ["FAKE_SCENARIO"]).read_text()).get(role, [{}])
 step = scen[min(n, len(scen) - 1)]
 time.sleep(step.get("sleep", 0))

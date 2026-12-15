@@ -98,6 +98,7 @@ def checklist(pj) -> Path | None:
 def session(pj, phase: str, task: str, role: str, res: dict) -> None:
     _append(pj.state / "sessions.jsonl",
             {"phase": phase, "task_id": task, "role": role, "model": res.get("_model", ""),
+             **({"wanted": res["_wanted"]} if res.get("_wanted") else {}),   # a fallback model ran instead
              "input_tokens": res.get("_in"), "output_tokens": res.get("_out"), "cost_usd": res.get("_cost"),
              "seconds": res.get("_seconds"), "ok": "_error" not in res})
 
@@ -134,6 +135,11 @@ def usage(pj, days: int = 7, top: int = 8) -> str:
     out = _table(f"usage, last {days} days, by role and model:", group(recent, lambda r: f"{r['role']} [{r['model']}]"))
     out += _table("usage, all recorded sessions, by role and model:", group(rows, lambda r: f"{r['role']} [{r['model']}]"))
     out += _table(f"the {len(costly)} most expensive tasks:", costly)
+    subs = [r for r in rows if r.get("wanted")]
+    if subs:   # sessions a fallback model ran: what to review when the wanted model is back
+        out.append(f"sessions run by a fallback model ({len(subs)}):")
+        out += [f"  {r.get('at')}  {r.get('task_id') or '(decider)':24} {r['role']:12} wanted {r['wanted']}, ran {r['model']}"
+                for r in subs]
     out.append(f"sessions: {len(rows)} recorded since {rows[0].get('at')}, {failed} without a valid report. "
                "Cost is the CLI's estimate at API prices (an indicator on a subscription).")
     return "\n".join(out)

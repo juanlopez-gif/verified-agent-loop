@@ -178,9 +178,9 @@ class Controller:
                 "Do not start subagents. Do not merge into main and do not push: the controller does that.\n"
                 "Your LAST message must be only the JSON required by the output schema.\n")
 
-    def session(self, role: str, model: str, prompt: str) -> dict:
-        """One fresh session. Returns the validated report or {'_error': ...}. Usage-limit waits do not
-        count as failures; a missing model falls back once (provider.fallback)."""
+    def session(self, role: str, model: str, prompt: str, want: str = "") -> dict:
+        """One fresh session. Returns the validated report or {'_error': ...}. Usage-limit waits do not count as
+        failures; a model that is missing or out of usage falls back once (provider.fallback), on record."""
         self.checkpoint()
         self._wait_memory()
         pv = self.cfg["provider"]
@@ -212,6 +212,9 @@ class Controller:
         out = out_path.read_text(encoding="utf-8", errors="ignore")
         res = self._parse(out, log_path)
         res["_seconds"] = round(time.time() - t0, 1)
+        if (alt := pv["fallback"].get(model)) and "_error" in res and (res.get("_limit") or "model" in res["_error"].lower()):
+            self.log(f"{role}: model {model} unavailable or out of usage; fallback {alt}: {res['_error'][:200]}")
+            return self.session(role, alt, prompt, want=model)
         if res.get("_limit") and self.limit_waited < pv["max_limit_wait_s"]:
             if not self.limit_waited:   # say it once per wait, with the provider's own words (they give the reset time)
                 self.notify(f"usage limit reached, waiting and retrying every {pv['limit_wait_s'] // 60} min for up to "
@@ -220,17 +223,14 @@ class Controller:
             self.limit_waited += pv["limit_wait_s"]
             self.log(f"{role}: subscription usage limit; waiting {pv['limit_wait_s'] // 60} min (no extra credit)")
             time.sleep(pv["limit_wait_s"])
-            return self.session(role, model, prompt)
-        if "_error" in res and model in pv["fallback"] and "model" in res["_error"].lower():
-            self.log(f"{role}: model {model} unavailable; fallback {pv['fallback'][model]}")
-            return self.session(role, pv["fallback"][model], prompt)
+            return self.session(role, want or model, prompt)
         if "_error" not in res:
             self.limit_waited = 0
             errs = C.validate_report(role, {k: v for k, v in res.items() if not k.startswith("_")})
             if errs:
                 res = {"_error": "invalid report: " + "; ".join(errs[:5]), **{k: v for k, v in res.items()
                                                                                if k.startswith("_")}}
-        res["_model"] = model
+        res["_model"], res["_wanted"] = model, want
         write_json(self.runs / f"{tag}.result.json", res)
         R.session(self.pj, self.phase_id, self.cur_task if role != "decider" else "", role, res)
         return res
