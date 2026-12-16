@@ -352,3 +352,23 @@ Rules for this file:
   tests" (C18). When a task adds or changes data that tests enumerate, the Decider should run the suite
   against a trial of the change, or search the tests for pinned totals, before fixing the scope. A test
   that pins a total of a growing collection is also a smell the Verifier could flag when it is written.
+
+### C22 — making a rule blocking: a CI step outside the test suite still used data that breaks the rule (2026-12-16)
+- Task: make a validation rule blocking in the independent plan validator, as the last step of a long
+  migration of tests to compliant data (FEATURE / CRITICAL). Result: PASS and DONE; the post-merge CI was
+  RED twenty minutes later. First red main since the migration series began (45 tasks).
+- Defect (new pattern, D25): the contract and the migration inventory were built from the test suite. The
+  CI workflow has one step that is not a test: it installs the wheel and solves and verifies two demo
+  instances by path. Those two are the instances that break the rule; compliant copies exist under other
+  names. With the rule blocking, the solve returns "not executable" and the step exits non-zero. The full
+  suite, the mechanical checks and the Verifier all passed, because none of them runs that step, and the
+  workflow file was not in the allowed files.
+- Correction: left to the loop. The controller reported the red check and started the Decider with it in
+  view; the expected task changes the two paths in the workflow (OPERATIONS or FEATURE with the workflow
+  file allowed). No operator action.
+- Cost: none in sessions so far; main red until the corrective task merges (about two hours).
+- Lesson for the framework: (1) "the full suite passes" is not "CI will pass" when the workflow runs
+  commands of its own. When a task changes what a validator accepts, the Decider should search the CI
+  workflow and scripts for every consumer of the affected data, not only the tests. (2) A project can
+  declare its CI-only commands as a mechanical check, so the Verifier runs them before the merge.
+  (3) The post-merge check did its job: it is the only control that saw this.
