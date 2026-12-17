@@ -372,3 +372,19 @@ Rules for this file:
   workflow and scripts for every consumer of the affected data, not only the tests. (2) A project can
   declare its CI-only commands as a mechanical check, so the Verifier runs them before the merge.
   (3) The post-merge check did its job: it is the only control that saw this.
+
+### C23 — freezing the design of a long experiment with a pilot run: the oracle assumed every row had run (2026-12-17)
+- Task: freeze the design of a measurement campaign and commit a pilot of it (SCIENTIFIC / HIGH). Result:
+  CONTRACT_DEFECT reported by the Implementer in cycle 1, eighteen minutes in. Redesigned automatically in
+  three minutes; the committed work was adopted and the redesign passed.
+- Defect (D15 again: an oracle stricter than the behaviour it checks): the Decider's check script required
+  a positive running time on every row of the pilot's results. The contract also required one instance for
+  which no method finds an executable starting plan; the runner, correctly, records those rows as "no
+  starting plan" with zero time. The results file could not be adjusted either, because the oracle compared
+  its hash. Every other check of the oracle passed.
+- Correction: the redesign accepts zero time on rows whose recorded status says nothing ran, and keeps the
+  requirement on the rest.
+- Cost: one implementer session (adopted) and one Decider session; no verifier session, no operator action.
+- Lesson for the framework: an oracle that states a universal ("every row …") over data that the same
+  contract requires to include a degenerate case should be run by the Decider against a trial of that case
+  before it is fixed. The contract-defect path worked as designed: report with evidence, adoption, redesign.
