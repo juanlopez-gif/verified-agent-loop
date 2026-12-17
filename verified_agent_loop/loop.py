@@ -497,6 +497,7 @@ class Controller:
             return f"repo {im['repo_path']!r} is not the project repository"
         if git(repo, "cat-file", "-e", f"{im['commit']}^{{commit}}")[0]:
             return f"commit {im['commit']} does not exist"
+        im["commit"] = git(repo, "rev-parse", f"{im['commit']}^{{commit}}")[1]   # a short id is the same commit
         if git(repo, "merge-base", "--is-ancestor", im["commit"], "main")[0] == 0:
             return f"commit {im['commit'][:12]} is already contained in main: the task delivered nothing of its own"
         if not im["branch"].startswith(f"task/{st['task_id']}-"):
@@ -789,6 +790,8 @@ class Controller:
     def _check_doc(self, st, c, doc, branch, is_gate, phase, header) -> str | None:
         repo = self.pj.repo()
         base = st.get("verified_commit") or git(repo, "rev-parse", "main")[1]
+        rc, full = git(repo, "rev-parse", "--verify", "-q", f"{doc['doc_commit']}^{{commit}}")
+        doc["doc_commit"] = doc["doc_commit"] if rc else full   # a short id is the same commit
         if git(repo, "rev-parse", f"refs/heads/{branch}")[1] != doc["doc_commit"] or doc["branch"] != branch:
             return f"documentation commit is not the head of {branch}"
         if git(repo, "status", "--porcelain")[1]:

@@ -302,6 +302,13 @@ class Closing(unittest.TestCase):
         self.assertEqual(subprocess.run(["git", "-C", str(other), "rev-parse", "-q", "--verify", "main"],
                                         capture_output=True).returncode, 1)   # nothing was sent there
 
+    def test_15_a_short_commit_id_from_a_role_is_the_same_commit(self):   # seen in production, 2026-12-16
+        e = env()
+        e.scenario(decider=dec(), implementer=[{"files": TASK_FILES, "short": True}], documenter=[{"short": True}])
+        rc, log = e.run("run", "--max-tasks", "1")
+        self.assertEqual(e.state(T)["status"], "DONE", log)
+        self.assertNotIn("not the head", log)
+
     def test_16_a_contract_defect_claimed_for_another_contract_is_an_ordinary_rejection(self):
         e = env()
         e.scenario(decider=dec(resource_limits={"max_cycles": 1}), implementer=[

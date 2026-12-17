@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.6.4 — a short commit id is the same commit
+
+- A role that reported its commit by an abbreviated id was refused: "documentation commit is not the head
+  of <branch>" (documenter) or "branch head is not the declared commit" (implementer), because the id was
+  compared as text with the full one. Seen once in the consumer project (2026-12-16, documenter, 1 of 19
+  tasks; the retry reported the full id and passed). The reported id is now resolved to the full commit
+  before any comparison; an id that does not resolve is refused as before.
+
 ## 1.6.3 — what reaches main is what was approved
 
 An independent review of 1.6.2 (`docs/review-1.6.2.md`) reproduced 21 cases in which a DONE could not be

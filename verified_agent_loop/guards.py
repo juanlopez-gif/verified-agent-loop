@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""verified-agent-loop — what reaches main is what was approved (1.6.3).
+"""verified-agent-loop — what reaches main is what was approved (1.6.3, 1.6.4).
 
 The role sessions share one repository and one set of permissions with the controller, so their
 independence is in the conversation, not in the file system. These guards are the controller's side of

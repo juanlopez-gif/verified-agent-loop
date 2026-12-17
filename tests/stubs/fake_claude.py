@@ -165,7 +165,8 @@ elif role == "implementer":
     if step.get("dirty"):
         (Path(repo) / "untracked.tmp").write_text("x")
     emit({"contract_sha256": head["CONTRACT-SHA256"], "status": "DONE", "report_path": head["REPORT-PATH"],
-          "repo_path": repo, "branch": branch, "commit": step.get("lie_commit") or sha, "reason": ""})
+          "repo_path": repo, "branch": branch,
+          "commit": step.get("lie_commit") or (sha[:7] if step.get("short") else sha), "reason": ""})
 elif role == "verifier":
     Path(head["REPORT-PATH"]).write_text("verification report\n")
     c = json.loads(Path(head["CONTRACT"]).read_text())
@@ -194,4 +195,5 @@ elif role == "documenter":
         files[head["HEALTH-REPORT"]] = "# health\n" + Path(head["PHASE-METRICS"]).read_text()
     sha = commit_files(repo, head["BRANCH"], files)
     emit({"contract_sha256": head["CONTRACT-SHA256"], "status": "DONE", "report_path": head["REPORT-PATH"],
-          "repo_path": repo, "branch": head["BRANCH"], "doc_commit": sha, "reason": ""})
+          "repo_path": repo, "branch": head["BRANCH"],
+          "doc_commit": sha[:7] if step.get("short") else sha, "reason": ""})
