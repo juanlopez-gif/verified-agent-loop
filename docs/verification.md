@@ -115,6 +115,12 @@ Maker and costs no implementation attempt. The case log behind each rule is
 from the repository, with `VAL_MERGE_SHA` and `VAL_TASK` in the environment **[Checked]**. It exists
 because a local gate can pass in an environment that a clean install does not reproduce.
 
+- The check is owed from before the task is DONE until it has an answer: a controller cut in between
+  runs it on start **[Checked]**.
+- Any other exit status is "no result". With `on_unknown: "ask"` the operator is asked and may have it
+  run again; by default the loop goes on.
+- `ci_github.py --workflow NAME` (repeatable) names the workflows that must pass; without it the verdict
+  waits until the list of runs has been stable for `--settle-s`.
 - Exit 0: main is green; `control/MAIN_RED.md` is removed.
 - Exit `red_exit` (default 1): `control/MAIN_RED.md` is written with the task, the commit and the output.
   While it exists the Decision Maker is told that the next task must repair main, and a phase gate is
@@ -187,7 +193,11 @@ risk, and can propose a phase gate before any other task.
 
 - Merge `--no-ff` in a temporary worktree, then fast-forward `main`; a stale PASS never accepts a
   different tree **[Checked]**.
-- `remote.mode = github_private`: before every push the remote must be reported PRIVATE by `gh`, no blob
+- The contract's mechanical checks run again on the documentation commit, and the scope and the budget
+  are measured again on the merge itself (`main..merge`): what `main` receives is what was approved
+  **[Checked]**.
+- `remote.mode = github_private`: before every push the remote must be reported PRIVATE by `gh`
+  (`github_public` skips only this), the address git uses must be the one configured, no blob
   may exceed the limit, and the secret scanner must complete with no finding. A missing scanner, a
   timeout or an error **fails closed** **[Checked]**. After the push local and remote SHAs are compared;
   a rejected or ambiguous push keeps local state (no reset) and is reconciled on the next run

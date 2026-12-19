@@ -41,6 +41,7 @@ Rules for this file:
 | D23 | A precondition is written for another working directory: relative paths and `git` without a repository argument. The controller runs preconditions from its home directory, so the command fails although every fact it checks is true | C19 | Tell the Decider where preconditions run; run them when the contract is issued | Done in 1.6.1: stated in the contract form; a precondition that fails at issue is NOT_READY |
 | D24 | A precondition is true only before the first cycle (for example: the file this task creates does not exist). Preconditions run before every implementer launch, so cycle 2 can never start. The run at issue cannot see it | C20 | Abort the task as a contract defect when a contract precondition that held before cycle 1 fails before a later cycle; Decider text | Done in 1.6.1 |
 | D25 | A task depends on an external process that outlives an implementer session (a measurement run of several hours). The session ends BLOCKED, the task is aborted after its cycles, and each correct WAIT of the Decider is counted as a failed attempt to produce a contract | C17 (related) | A precondition that waits (`wait_s`): one task launches the process detached and records its PID, the next waits for it through the controller, with no session open; WAIT decisions are not attempts | Done in 1.6.1 |
+| D26 | A task changes what a validator accepts, and its contract and inventory are built from the test suite. The hosted CI also runs commands that are not tests (it installs the package and runs demo data by path); they still use data the new rule rejects. The suite, the mechanical checks and the Verifier pass, and main is red after the merge | C22 | Decider text and checklist: when a task changes what a validator accepts, search the CI workflow and the scripts for every consumer of the affected data, not only the tests; a project can declare its CI-only commands as a mechanical check | Checklist only; the post-merge check is the control that sees it |
 
 ## Cases
 
@@ -357,7 +358,7 @@ Rules for this file:
 - Task: make a validation rule blocking in the independent plan validator, as the last step of a long
   migration of tests to compliant data (FEATURE / CRITICAL). Result: PASS and DONE; the post-merge CI was
   RED twenty minutes later. First red main since the migration series began (45 tasks).
-- Defect (new pattern, D25): the contract and the migration inventory were built from the test suite. The
+- Defect (new pattern, D26): the contract and the migration inventory were built from the test suite. The
   CI workflow has one step that is not a test: it installs the wheel and solves and verifies two demo
   instances by path. Those two are the instances that break the rule; compliant copies exist under other
   names. With the rule blocking, the solve returns "not executable" and the step exits non-zero. The full

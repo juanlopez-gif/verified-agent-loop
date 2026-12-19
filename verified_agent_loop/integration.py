@@ -50,6 +50,7 @@ class Integration:
                 return f"the verified implementation touches the findings file {self.cfg['findings_file']}"
         owned = tuple(self.cfg["documenter_owned_docs"]) + (
             (self.cfg["health_report_path"].format(phase=phase["id"]),) if is_gate else ())
+        st["doc_owned"] = list(owned)
         fin = self.changes(repo, mb, doc["doc_commit"], c, doc_exempt=True, doc_owned=owned)
         st["changes"] = {k: fin[k] for k in ("files", "net_loc", "measured", "drift")}
         if fin["out_of_scope"] or fin["over_budget"]:
@@ -59,6 +60,10 @@ class Integration:
             self.log(f"{st['task_id']}: documenter changed non-doc files {non_doc}; re-verifying")
             if self.verify(st, c, header, doc["doc_commit"]) != "PASS":   # verified_commit stays the approved one
                 return f"re-verification after documentation changes failed ({non_doc})"
+        elif names and (err := self.run_checks(st, c, doc["doc_commit"], "mechanical")):
+            # The PASS was given to the verified tree; documentation is content too, and a contract may check it.
+            return (f"a contract check that passed on the verified commit fails on the documentation commit ({err}): "
+                    "the documenter must not change what the contract checks")
         return None
 
     def integrate(self, st: dict, c: dict) -> str | None:
@@ -89,6 +94,13 @@ class Integration:
             if rc:
                 return f"merge conflict: {out[:300]}"
             merge_sha = git(wt, "rev-parse", "HEAD")[1]
+            # What main receives is the merge, not the branch: git can carry a change of the branch into a file
+            # the contract forbids (renamed on main meanwhile). Scope and budget are measured again on it.
+            got = self.changes(repo, main, merge_sha, c, doc_exempt=True, doc_owned=tuple(
+                st.get("doc_owned") or self.cfg["documenter_owned_docs"]))
+            if got["out_of_scope"] or got["over_budget"]:
+                return (f"the merge would bring into main content outside the contract: out of scope "
+                        f"{got['out_of_scope']}, over budget {got['over_budget']} (main changed under the task)")
             code = [f for f in G.names(repo, f"{main}...{head}")[1] if not self.is_doc(f)]
             if (err := G.merged_checks(self.cfg, c, wt, moved, bool(code), self.pj.tasks / tid / "integration_check.log")):
                 return err
@@ -109,7 +121,7 @@ class Integration:
         if not repo or r["mode"] == "none" or git(repo, "config", "--get", f"remote.{r['name']}.url")[0]:
             return
         if git(repo, "fetch", r["name"], "main", timeout=300)[0] == 0 and \
-                git(repo, "merge-base", "--is-ancestor", f"{r['name']}/main", "main")[0]:
+                git(repo, "merge-base", "--is-ancestor", "FETCH_HEAD", "main")[0]:   # what was fetched, not a tracking ref
             self.ask("Local main does not contain the remote main (divergence). Reconcile and answer 'continue'.")
 
     def publish(self, st: dict) -> str | None:
@@ -123,10 +135,16 @@ class Integration:
             return None
         if not has_remote:
             return f"remote '{r['name']}' is required but not configured"
-        rc, out = git(repo, "fetch", r["name"], "main", timeout=300)
-        remote_main = git(repo, "rev-parse", f"{r['name']}/main")[1] if rc == 0 else None
+        rc, ls = git(repo, "ls-remote", r["name"], "refs/heads/main", timeout=120)
+        if rc:
+            return f"cannot read the remote main ({ls[:200]})"
+        remote_main = ls.split()[0] if ls.strip() else None   # the remote's own answer, never a tracking ref
+        if remote_main and git(repo, "cat-file", "-e", f"{remote_main}^{{commit}}")[0]:
+            git(repo, "fetch", r["name"], "main", timeout=300)
+            if git(repo, "cat-file", "-e", f"{remote_main}^{{commit}}")[0]:
+                return f"the remote main ({remote_main[:12]}) cannot be fetched: reconcile manually"
         if remote_main == st["merge_sha"] or (remote_main and not git(repo, "merge-base", "--is-ancestor",
-                                                                     st["merge_sha"], f"{r['name']}/main")[0]):
+                                                                     st["merge_sha"], remote_main)[0]):
             return None   # already published (e.g. before an interruption)
         rng = f"{remote_main}..{st['merge_sha']}" if remote_main else st["merge_sha"]
         err = G.push_gate(self.cfg, repo, rng)
@@ -143,10 +161,19 @@ class Integration:
         return f"ambiguous remote state (remote main {got}); reconcile manually"
 
     def post_merge(self, tid: str, sha: str) -> None:
+        """The check a merge owes. The debt is on record from before the task is DONE until the check has an
+        answer; with `post_merge_check.on_unknown = "ask"` a check without a result (no run, timeout, the CI
+        service failing) is not an answer: the operator decides, and may have it run again."""
         R.save(self.pj, post_merge=[tid, sha])   # owed until it has an answer: a cut here repeats it on start
-        pm, det = K.post_merge(self.cfg, self.pj, tid, sha)
+        while True:
+            pm, det = K.post_merge(self.cfg, self.pj, tid, sha)
+            if pm in ("RED", "UNKNOWN"):
+                self.log(f"{tid}: post-merge check {pm} — {det[:300]}")
+            if pm != "UNKNOWN" or (self.cfg.get("post_merge_check") or {}).get("on_unknown", "continue") != "ask":
+                break
+            if self.ask(f"{tid}: the post-merge check of {sha[:12]} gave no result ({det[:300]}). Answer 'continue' "
+                        "to run it again, or 'skip' to go on without it.").strip().lower() == "skip":
+                break
         R.save(self.pj, post_merge=None)
-        if pm in ("RED", "UNKNOWN"):
-            self.log(f"{tid}: post-merge check {pm} — {det[:300]}")
         if pm == "RED":
             self.notify(f"main is RED after {tid}: {det[:300]}")

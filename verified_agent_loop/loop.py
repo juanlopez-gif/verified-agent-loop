@@ -31,6 +31,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -50,7 +51,7 @@ METRIC_FIELDS = ("timestamp", "project", "phase", "task_id", "task_type", "risk_
                  "cycles", "not_ready_count", "env_retries", "interrupted", "failure_types", "files_changed",
                  "net_loc", "new_findings", "duration_seconds", "model_decider", "model_implementer",
                  "model_verifier", "model_documenter", "input_tokens", "output_tokens", "cli_estimated_cost_usd")
-EXIT_OK, EXIT_BLOCKED, EXIT_PENDING, EXIT_USAGE = 0, 1, 3, 2
+EXIT_OK, EXIT_BLOCKED, EXIT_PENDING, EXIT_USAGE, EXIT_CRASH = 0, 1, 3, 2, 70
 
 
 # ============================================================================ controller
@@ -100,7 +101,7 @@ class Controller(Mailbox, Integration):
             if not waited:
                 self.log(f"memory: {free} MB available, {need} MB required; waiting before the next session")
             self.activity(f"WAITING FOR MEMORY: {free} MB available, {need} MB required")
-            time.sleep(self.cfg["mem_poll_s"])
+            self.nap(self.cfg["mem_poll_s"])
             waited += self.cfg["mem_poll_s"]
 
     # ---------------------------------------------------------------- sessions
@@ -150,7 +151,13 @@ class Controller(Mailbox, Integration):
                 self.activity(f"WAITING FOR THE USAGE LIMIT (waited {self.limit_waited // 60} min): {res['_error'][:300]}")
                 self.limit_waited += pv["limit_wait_s"]
                 self.log(f"{role}: subscription usage limit; waiting {pv['limit_wait_s'] // 60} min (no extra credit)")
-                time.sleep(pv["limit_wait_s"])
+                self.nap(pv["limit_wait_s"])
+                model, want = want or model, ""
+            elif "_error" in res and G.MODEL_GONE.search(res["_error"]):
+                # No model to run the role with (and no fallback left): the environment failed, not the task.
+                R.session(self.pj, self.phase_id, self.cur_task if role != "decider" else "", role, res)
+                self.ask(f"{role}: model {model} cannot be used ({res['_error'][:300]}) and there is no fallback "
+                         "left. Fix the login or `provider` in the configuration and answer 'continue'.")
                 model, want = want or model, ""
             else:
                 break
@@ -198,6 +205,9 @@ class Controller(Mailbox, Integration):
             proc = subprocess.Popen(cmd + [prompt], stdout=so, stderr=err, text=True, cwd=str(cwd), env=env)
             self._wait(proc, pv["session_timeout_s"])
         res = R.parse_result(out_path.read_text(encoding="utf-8", errors="ignore"), log_path)
+        if proc.returncode and "_error" not in res:   # a report followed by a failed exit is not a report
+            res = {"_error": f"the CLI exited {proc.returncode} after its answer",
+                   **{k: v for k, v in res.items() if k.startswith("_")}}
         res["_seconds"] = round(time.time() - t0, 1)
         return res, tag
 
@@ -217,11 +227,14 @@ class Controller(Mailbox, Integration):
                 raise Stop(f"session terminated ({why})")
             time.sleep(0.5)
 
-    def role_session(self, st: dict, role: str, model: str, prompt: str, again=None) -> dict:
+    def role_session(self, st: dict, role: str, model: str, prompt: str, again=None, **then) -> dict:
+        """`then`: state that changes because the session ended, saved in the same write as its end (a cut
+        between the two would start the same cycle again as if it had never run)."""
         st["in_session"], self.cur_task = role, st["task_id"]
         self.save(st)
         res = self.session(role, model, prompt, again)
         st["in_session"] = None
+        st.update(then)
         self._account(st, role, res)
         self.save(st)
         return res
@@ -233,6 +246,13 @@ class Controller(Mailbox, Integration):
     def save(self, st: dict) -> None:
         st["updated"] = now()
         write_json(self.pj.tasks / st["task_id"] / "state.json", st)
+
+    def _vreport(self, st: dict, n: int) -> Path:
+        """Where the next verifier session writes: one file per session, so a later verdict never overwrites
+        the report of the PASS that was accepted (cycle n, then n.2, n.3 for re-verifications)."""
+        st["verify_runs"] = st.get("verify_runs", 0) + 1
+        k = sum(1 for f in (self.pj.tasks / st["task_id"]).glob(f"verify_c{n}*.md") if f.name.startswith((f"verify_c{n}.md", f"verify_c{n}.")))
+        return self.pj.tasks / st["task_id"] / (f"verify_c{n}.md" if not k else f"verify_c{n}.{k + 1}.md")
 
     def fail_report(self, st: dict, name: str, text: str) -> str:
         p = self.pj.tasks / st["task_id"] / name
@@ -348,7 +368,7 @@ class Controller(Mailbox, Integration):
         if d["action"] == "WAIT":
             reasons[:] = [f"WAIT: {d['reason'][:300]}"]
             self.activity(f"WAITING (decider): {d['reason'][:300]}")
-            time.sleep(self.cfg["decider_wait_s"])
+            self.nap(self.cfg["decider_wait_s"])
             return "WAIT"
         if d["action"] == "BLOCKED":
             self.ask(d["reason"])
@@ -360,6 +380,10 @@ class Controller(Mailbox, Integration):
             c = None
         if not isinstance(c, dict) or not C.TASK_ID_RE.match(str(c.get("task_id") or "")):
             reasons[:] = [f"contract file {d['contract_path']} missing, not a JSON object or without a valid task_id"]
+            return None
+        if c["task_id"] != d["task_id"] or Path(d["contract_path"]).resolve().parent != (self.pj.tasks / c["task_id"]).resolve():
+            reasons[:] = [f"the contract must be the one of the task the decider names ({d['task_id']!r}; the file says "
+                          f"{c['task_id']!r}) and be written in {self.pj.tasks / c['task_id']}"]
             return None
         c["_path"] = d["contract_path"]
         return c
@@ -380,6 +404,8 @@ class Controller(Mailbox, Integration):
                        if c["task_id"] == phase["gate_task"] else "")]
         if c["phase"] != phase["id"]:
             return [f"contract phase {c['phase']} is not the active phase {phase['id']}"]
+        if (other := [p["id"] for p in self.pj.phases() if p["gate_task"] == c["task_id"] and p["id"] != phase["id"]]):
+            return [f"{c['task_id']} is the gate of phase {other[0]}: a gate id is used only by the gate of its own phase"]
         if prev.get("status") != "ABORTED" and prev.get("contract_sha256") and prev.get("revision") and c["revision"] <= prev["revision"] \
                 and sha256_bytes(self._raw) != prev["contract_sha256"]:
             return [f"contract changed without a new revision (current revision {prev['revision']})"]
@@ -463,7 +489,7 @@ class Controller(Mailbox, Integration):
                 self.log(f"{st['task_id']}: waiting up to {pc['wait_s']} s for a precondition — `{pc['cmd'][:200]}`")
             self.activity(f"WAITING FOR A PRECONDITION of {st['task_id']} ({waited // 60} min): `{pc['cmd'][:200]}`")
             self.checkpoint()
-            time.sleep(poll)
+            self.nap(poll)
             waited += poll
         return None, False
 
@@ -514,6 +540,10 @@ class Controller(Mailbox, Integration):
                      "must exist and match the hash recorded when it was issued). Restore it and answer 'continue'.")
             return "RETRY"
         c = read_json(cf)
+        if (bad := G.stage_problem(self.pj, st)):
+            self.ask(f"{st['task_id']}: its state cannot be trusted (status {st['status']!r} but {bad}): a task reaches "
+                     "a stage only through the ones before it. Restore the state and answer 'continue'.")
+            return "RETRY"
         tid, tdir, header = st["task_id"], self.pj.tasks / st["task_id"], self.header(st, c)
         if st.get("in_session"):
             st["interrupted"] += 1
@@ -556,10 +586,11 @@ class Controller(Mailbox, Integration):
                  "BRANCH-PREFIX": f"task/{tid}-", "PREVIOUS-FAIL-REPORT": st.get("last_fail") or "(none)"}
             im = self.role_session(st, "implementer", self.model_for("implementer", c),
                                    self.prompt("implementer", h, [f"Contract: {st['contract_file']}"]),
-                                   again=lambda: self.preconditions(st, c)[0])
-            st["impl_attempts"] = n
-            if im.get("commit"):   # kept after an abort so that a redesigned task can adopt the work (adopt_from)
-                st["last_commit"] = {"branch": im.get("branch", ""), "commit": im["commit"]}
+                                   again=lambda: self.preconditions(st, c)[0], impl_attempts=n)
+            if im.get("commit") and self.pj.repo():   # kept after an abort so that a redesigned task can adopt it
+                rc, full = git(self.pj.repo(), "rev-parse", "--verify", "-q", f"{im['commit']}^{{commit}}")
+                if rc == 0:   # the full id of what the name meant now: `HEAD` or a branch would move later
+                    st["last_commit"] = {"branch": im.get("branch", ""), "commit": full}
             if not im.get("_error") and im["status"] == "CONTRACT_DEFECT" and im["reason"].strip() \
                     and im["contract_sha256"] == st["contract_sha256"]:   # a claim about another contract is not one
                 # The contract itself cannot be met as written: repeating the cycle with the same contract
@@ -609,7 +640,7 @@ class Controller(Mailbox, Integration):
         return "ABORTED"
 
     def verify(self, st: dict, c: dict, header: dict, commit: str) -> str:
-        tid, tdir, repo = st["task_id"], self.pj.tasks / st["task_id"], self.pj.repo()
+        tid, repo = st["task_id"], self.pj.repo()
         while True:
             if repo and git(repo, "status", "--porcelain")[1]:
                 raise Stop("working tree not clean before verification")
@@ -617,7 +648,7 @@ class Controller(Mailbox, Integration):
             n = st["impl_attempts"]
             h = {**header, "VERIFY-COMMIT": commit or "(no commit: operations task)",
                  "BRANCH": st["impl"]["branch"] or "-", "IMPLEMENTATION-REPORT": st["impl"]["report_path"],
-                 "MECHANICAL-CHECKS": json.dumps(st.get("changes") or {}), "REPORT-PATH": tdir / f"verify_c{n}.md"}
+                 "MECHANICAL-CHECKS": json.dumps(st.get("changes") or {}), "REPORT-PATH": (vrep := self._vreport(st, n))}
             vr = self.role_session(st, "verifier", self.model_for("verifier", c), self.prompt("verifier", h, [
                 f"Contract: {st['contract_file']}", f"Implementation report: {st['impl']['report_path']}",
                 f"Invariants: {self.pj.doc_root() / self.cfg['invariants_file']}"]))
@@ -627,9 +658,12 @@ class Controller(Mailbox, Integration):
                     self.ask(f"{tid}: verifier session keeps failing ({vr['_error']}). How to continue?")
                 continue
             errs = [] if vr["contract_sha256"] == st["contract_sha256"] else ["verifier used another contract hash"]
+            if repo and commit and vr.get("verified_commit") and vr["verified_commit"] != commit:
+                rc, full = git(repo, "rev-parse", "--verify", "-q", f"{vr['verified_commit']}^{{commit}}")
+                vr["verified_commit"] = vr["verified_commit"] if rc else full   # a short id is the same commit
             errs += C.verifier_consistency(vr, c, commit, (st.get("changes") or {}).get("drift", "NONE"))
-            if not (tdir / f"verify_c{n}.md").is_file() or Path(vr["report_path"]).resolve() != (tdir / f"verify_c{n}.md").resolve():
-                errs.append(f"the verification report must be written to {tdir / f'verify_c{n}.md'}")
+            if not vrep.is_file() or Path(vr["report_path"]).resolve() != vrep.resolve():
+                errs.append(f"the verification report must be written to {vrep}")
             st["new_findings"] = st.get("new_findings", 0) + vr.get("new_findings", 0)
             st["scientific_result"] = vr["scientific_result"]
             if vr["verdict"] == "FAIL" and vr["cause"] == "ENVIRONMENT":
@@ -653,7 +687,7 @@ class Controller(Mailbox, Integration):
                     vr = {**vr, "verdict": "FAIL", "cause": "REGRESSION"}
                     errs = [err]
                 else:
-                    st["status"], st["verified_commit"] = "VERIFIED", commit
+                    st["status"], st["verified_commit"], st["verified_report"] = "VERIFIED", commit, str(vrep)
                     self.save(st)
                     self.log(f"{tid}: PASS ({vr['scientific_result']})")
                     return "PASS"
@@ -685,10 +719,13 @@ class Controller(Mailbox, Integration):
             st["status"] = "DOCUMENTING"
             self.save(st)
             doc = self.role_session(st, "documenter", self.model_for("documenter", c), self.prompt("documenter", h, [
-                f"Contract: {st['contract_file']}", f"Verification report: {tdir / ('verify_c%d.md' % st['impl_attempts'])}"]))
-            err = doc.get("_error") or (doc["reason"] if doc["status"] == "BLOCKED" else None)
+                f"Contract: {st['contract_file']}", f"Verification report: {st.get('verified_report') or tdir / ('verify_c%d.md' % st['impl_attempts'])}"]))
+            err = doc.get("_error") or (None if doc["status"] == "DONE" else
+                                        f"the documenter reported {doc['status']}: {doc['reason'] or '(no reason given)'}")
             if not err and doc["contract_sha256"] != st["contract_sha256"]:
                 err = "documenter used another contract hash"
+            if not err and (not (tdir / "doc.md").is_file() or Path(doc["report_path"]).resolve() != (tdir / "doc.md").resolve()):
+                err = f"the documentation report must be written to {tdir / 'doc.md'} (reported: {doc['report_path']!r})"
             if not err and doc["doc_commit"]:
                 err = self._check_doc(st, c, doc, branch, is_gate, phase, header)
             elif not err and repo and is_gate:
@@ -704,6 +741,7 @@ class Controller(Mailbox, Integration):
             self.save(st)
         if st["status"] == "INTEGRATING":
             self.checkpoint()
+            self.guard_main("before integrating (after the last session)")
             err = self.integrate(st, c)
             if err:
                 self.save(st)
@@ -718,8 +756,10 @@ class Controller(Mailbox, Integration):
         if st["status"] != "PUBLISHING":   # every path to DONE goes through integration and publication
             raise Stop(f"{tid}: cannot be DONE from status {st['status']!r}")
         for b in {(st.get("impl") or {}).get("branch"), (st.get("doc") or {}).get("branch")} - {None, ""}:
-            if repo and st.get("merge_sha"):
+            if repo and st.get("merge_sha") and b.startswith(f"task/{tid}-"):
                 git(repo, "branch", "-d", b)
+        if st.get("merge_sha"):   # owed from before DONE: a cut between the two cannot lose the check (run by loop)
+            R.save(self.pj, post_merge=[tid, st["merge_sha"]])
         st["status"] = "DONE"
         self.save(st)
         self.metrics(st, c, "DONE")
@@ -764,7 +804,7 @@ class Controller(Mailbox, Integration):
                 self.ask("Foreign processes keep working on the project: " + json.dumps(fp)[:600])
                 return
             self.log(f"foreign activity on the project ({len(fp)} processes); waiting 5 min")
-            time.sleep(300)
+            self.nap(300)
             waited += 300
 
     # ---------------------------------------------------------------- main loop
@@ -785,7 +825,10 @@ class Controller(Mailbox, Integration):
             self.notify(f"controller started (core {CORE_VERSION})")
             if mem["post_merge"]:   # the controller was cut during the check of a merge: it is owed
                 self.post_merge(*mem["post_merge"])
-            if mem["pending_question"]:
+                mem = R.load(self.pj)
+            if (mm := re.match(r"main moved (.*?): it was ", mem["pending_question"])):
+                self.guard_main(mm[1])   # asked again about main as it is now, never accepted from an old answer
+            elif mem["pending_question"]:
                 self.log("a question was pending when the controller stopped: asking it again")
                 self.open_st = self.tstate(self.pj.open_task() or "") or None   # it may be about the open task
                 try:
@@ -794,8 +837,6 @@ class Controller(Mailbox, Integration):
                     self.to_redesign(self.open_st, None, "The operator", str(why))
                 self.open_st = None
                 aborts = R.save(self.pj, aborts=0)["aborts"]
-                if mem["pending_question"].startswith("main moved"):   # answered: main is where the operator left it
-                    R.save(self.pj, main=git(self.pj.repo(), "rev-parse", "refs/heads/main")[1])
             for _ in range(max_tasks):
                 self.checkpoint()
                 self._wait_foreign()
@@ -808,6 +849,10 @@ class Controller(Mailbox, Integration):
                 if phase is None and red.exists():
                     self.ask(f"Every phase gate is DONE but main is RED ({red}): the project is not closed. Repair main, "
                              "delete that file when its check is green and answer 'continue'.")
+                    continue
+                if phase is None and (still := self.pj.open_task()):
+                    self.ask(f"Every phase gate is DONE but task {still} is open ({self.tstate(still).get('status')}): the "
+                             "project is not closed. Finish or abort it and answer 'continue'.")
                     continue
                 if phase is None:
                     self.status("All phases closed.")
@@ -841,8 +886,10 @@ class Controller(Mailbox, Integration):
                     self.log(f"PHASE CLOSED: {phase['id']}" + (" (main is RED: the next task must repair it)" if (self.pj.ctl / "MAIN_RED.md").exists() else ""))
                     self.notify(f"phase {phase['id']} closed")
                     if phase["id"] == self.cfg.get("stop_after_phase"):
-                        self.status(f"Phase {phase['id']} closed: configured stop point reached.")
-                        return EXIT_OK
+                        red = (self.pj.ctl / "MAIN_RED.md").exists()
+                        self.status(f"Phase {phase['id']} closed: configured stop point reached"
+                                    + (", but main is RED: the project is not closed." if red else "."))
+                        return EXIT_BLOCKED if red else EXIT_OK
                     if self.cfg["on_phase_close"] == "ask" and phase["id"] != "PLAN":
                         self.ask(f"Phase {phase['id']} is closed. Answer 'continue' or give instructions.")
             self.status(f"max tasks ({max_tasks}) reached")
@@ -858,7 +905,8 @@ class Controller(Mailbox, Integration):
         except Exception as exc:   # a controller defect: say so before dying (a supervisor may restart it)
             self.status(f"CRASHED: {type(exc).__name__}: {exc}")
             self.notify(f"controller crashed: {type(exc).__name__}: {str(exc)[:300]}")
-            raise
+            traceback.print_exc()
+            return EXIT_CRASH   # not 1: a supervisor restarts a crash, never a deliberate stop
         finally:
             lock.release()
 

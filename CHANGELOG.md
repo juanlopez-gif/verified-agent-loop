@@ -1,5 +1,41 @@
 # Changelog
 
+## 1.7.0 — the state of a task never runs ahead of the evidence for it
+
+A second independent review, of 1.6.4 (`docs/review-1.6.4.md`), reproduced 27 more cases. This release
+fixes 35 of its 38 findings and states the other three as limits. `loop.py` gave its mailbox and its
+integration to two new modules, `mailbox.py` and `integration.py`, with no change in behaviour (the 183
+tests of 1.6.4 pass on that step alone).
+
+- **What `main` receives is what was approved.** The contract's mechanical checks run again on the
+  documentation commit; scope and budget are measured again on the merge itself; `read_only_files` bind
+  the Documenter; a control file is protected whether or not the commit still has it.
+- **An answer is about what was asked.** "main moved" is accepted only by `continue` and only for the
+  commit the question names; it is asked again about `main` as it is after a restart, and `main` is
+  compared right before integrating. An override named in a question is neutralised when recorded. The
+  answer file is consumed by one rename and read once; `REDESIGN` is a whole word, accepted until
+  documentation.
+- **No restart finishes work.** The post-merge check is owed from before DONE; a stage requires the
+  records of the stages before it; a gate id is refused outside its phase and closes only its own phase;
+  the generated plan is read from `main`; an unreadable `controller.json` stops the controller; the cycle
+  count is saved with the end of the session.
+- **Hosted CI**: `ci_github.py --workflow` names the workflows that must pass (others are not judged);
+  without it the verdict waits for a stable list of runs. `post_merge_check.on_unknown: "ask"`. A stop
+  point reached with `main` red exits 1.
+- **Publication**: the remote is asked for its `main` (no tracking ref); an address rewritten by
+  `insteadOf` is refused unless `remote.allow_url_rewrite`; `remote.mode: "github_public"`; an unknown
+  mode fails closed.
+- **Reports and sessions**: the Verifier's short commit id; a Documenter that is not DONE, or without its
+  report; a CLI that exits non-zero after answering; a model that cannot be used is a question, not a
+  cycle; one verification report per session.
+- **Controller**: a timeout never equals an expected exit status; output that is not UTF-8 is kept; a
+  defect exits 70 (restarted by the service; 1 is a block); every wait hears STOP within seconds; paths
+  with spaces or non-ASCII characters are measured; contract fields are type-checked.
+- **Catalogue**: pattern D26 (CI-only commands outside the suite) for case C22.
+
+Upgrading: a project whose remote is reached through `insteadOf` must set `remote.allow_url_rewrite`.
+A check that counts the files of the whole branch will now fail after the documentation commit.
+
 ## 1.6.4 — a short commit id is the same commit
 
 - A role that reported its commit by an abbreviated id was refused: "documentation commit is not the head

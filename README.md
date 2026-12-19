@@ -12,7 +12,7 @@ readiness, dependencies, scope and complexity budget, commit identity, documenta
 integration checks on the merged tree, a fail-closed push gate and SHA reconciliation. The controller is
 not an agent, a server or a project manager, and it never trusts a role's claim when it can check it.
 
-- Version: `verified_agent_loop/VERSION` (1.3.2). Changes: [CHANGELOG.md](CHANGELOG.md).
+- Version: `verified_agent_loop/VERSION` (1.7.0). Changes: [CHANGELOG.md](CHANGELOG.md).
 - Status: private repository; **no licence has been granted yet** ([LICENSE-PENDING.md](LICENSE-PENDING.md)).
 - Platform: Linux (uses `/proc`), Python ≥ 3.9 (standard library only), Git.
 
@@ -125,7 +125,10 @@ one blocks the controller); there is no automatic fallback to any other provider
 
 | Path | What |
 |---|---|
-| `verified_agent_loop/loop.py` | controller: `preflight`, `run`, `status` (≤ 1000 lines) |
+| `verified_agent_loop/loop.py` | controller: `preflight`, `run`, `status` (≤ 1100 lines) |
+| `verified_agent_loop/mailbox.py` | the operator's mailbox: pause, stop, questions and answers, who moved `main` |
+| `verified_agent_loop/integration.py` | from an approved commit to a published `main`: documentation check, merge, push, post-merge check |
+| `verified_agent_loop/guards.py` | what ties an approval to the tree that is integrated; stage invariants; the push gate |
 | `verified_agent_loop/contract.py` | validation of contracts, reports and generated plans |
 | `verified_agent_loop/checks.py` | the contract tested before work starts: lint, dry run, adoption, scope/budget measurement, post-merge check; also a command for the Decision Maker |
 | `verified_agent_loop/ci_github.py` | optional post-merge check that waits for the GitHub Actions runs of a commit |

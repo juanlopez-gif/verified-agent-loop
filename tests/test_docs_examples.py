@@ -49,5 +49,16 @@ class Links(unittest.TestCase):
         self.assertEqual(bad, [])
 
 
+
+class Readme(unittest.TestCase):
+    def test_the_readme_names_the_version_and_the_limit_the_code_has(self):   # review 1.6.4, finding 38
+        core = Path(__file__).resolve().parent.parent / "verified_agent_loop"
+        readme = (core.parent / "README.md").read_text()
+        self.assertIn(f"`verified_agent_loop/VERSION` ({(core / 'VERSION').read_text().strip()})", readme)
+        limit = re.search(r"Size limit: (\d+) lines", (core / "loop.py").read_text())[1]
+        self.assertIn(f"(≤ {limit} lines)", readme)
+        self.assertLessEqual(len((core / "loop.py").read_text().splitlines()), int(limit))
+
+
 if __name__ == "__main__":
     unittest.main()

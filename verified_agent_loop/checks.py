@@ -23,7 +23,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import contract as C  # noqa: E402
-from project import Project, git, load_config, now, read_json, run, write_json  # noqa: E402
+from project import TIMEOUT_RC, Project, git, load_config, now, read_json, run, write_json  # noqa: E402
 
 # A command whose exit status is decided by its last words, whatever happened before them.
 FORCED = re.compile(r"(\|\|\s*(true|:|exit\s+0)|;\s*(true|:|exit\s+0))\s*['\")]*\s*$")
@@ -175,14 +175,15 @@ def measure(cfg: dict, repo, base: str, head: str, c: dict, doc_exempt: bool = F
     rc, names = git(repo, "diff", "--no-renames", "--name-only", "-z", f"{base}..{head}")
     all_files = [f for f in names.split("\0") if f] if rc == 0 else [f"(git could not diff {base}..{head})"]
     files = [f for f in all_files if not (doc_exempt and is_doc(f))]
-    _, num = git(repo, "diff", "--no-renames", "--numstat", f"{base}..{head}")
+    # core.quotePath=false: a path with non-ASCII characters is printed as it is, so it matches `files`.
+    _, num = git(repo, "-c", "core.quotePath=false", "diff", "--no-renames", "--numstat", f"{base}..{head}")
     net = sum(int(a) - int(d) for a, d, path in (ln.split("\t", 2) for ln in num.splitlines())
               if a != "-" and path in files)
-    _, patch = git(repo, "diff", "--no-renames", "-U0", f"{base}..{head}")
+    _, patch = git(repo, "-c", "core.quotePath=false", "diff", "--no-renames", "-U0", f"{base}..{head}")
     added, cur = {}, None
     for ln in patch.splitlines():
         if ln.startswith("+++ b/"):
-            cur = ln[6:]
+            cur = ln[6:].rstrip("\t")   # git ends the header of a path with spaces with a tab
         elif ln.startswith("+") and not ln.startswith("+++") and cur in files:
             added.setdefault(cur, []).append(ln[1:])
     deps = sum(1 for f in cfg["dependency_files"] for ln in added.get(f, [])
@@ -208,7 +209,8 @@ def measure(cfg: dict, repo, base: str, head: str, c: dict, doc_exempt: bool = F
     bad = [f for f in all_files
            if (f == findings and f not in own)
            or (f != findings and f not in own and C.match_any(f, sc["forbidden_paths"]))
-           or (f in files and (not C.match_any(f, sc["allowed_files"]) or (C.match_any(f, ro) and f not in literal)
+           or (f not in own and C.match_any(f, ro) and f not in literal)
+           or (f in files and (not C.match_any(f, sc["allowed_files"])
                                or (t == "DOCUMENTATION" and not is_doc(f))
                                or (t == "OPERATIONS" and C.match_any(f, cfg["code_globs"]))))]
     b, over = c["complexity_budget"], []
@@ -263,9 +265,9 @@ def base_mismatch(m: dict, cls: str, out: str, required: bool) -> str:
     """Compare what a check did on the base state with what the contract says it does there. A check that
     fails before the task is done must fail for the reason the decider gives (`base_output`): a check that
     fails for another reason is testing something else, usually itself."""
-    if cls == "TIMEOUT" and m.get("on_base") == "fail":
-        return ("is declared on_base=\"fail\" but it timed out on the base state: a timeout shows neither a "
-                "pass nor the declared failure. Make the check faster than dry_run.timeout_s")
+    if cls == "TIMEOUT" and (m.get("on_base") or required):
+        return (f"is declared on_base={m.get('on_base')!r} but it timed out on the base state: a timeout shows "
+                "neither a pass nor the declared failure. Make the check faster than dry_run.timeout_s")
     if cls not in ("PASSES_ALREADY", "FAILS_ON_BASE"):
         return ""   # could not run or timed out: nothing to compare
     exp, did = m.get("on_base"), "passes" if cls == "PASSES_ALREADY" else "fails"
@@ -307,7 +309,7 @@ def dry_run(cfg: dict, pj: Project, c: dict, tdir: Path, start: str = "") -> lis
             rc, out = run(m["cmd"], cwd=cwd, timeout=dr["timeout_s"])
             want = m.get("expect_exit", 0)
             miss = NOT_FOUND.search(out) if rc == 127 else None
-            if rc == 124:
+            if rc == TIMEOUT_RC:
                 cls = "TIMEOUT"
             elif rc == 126 or (miss and "/" not in miss[1] and shutil.which(miss[1]) is None):
                 cls = "CANNOT_RUN"

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""verified-agent-loop — what reaches main is what was approved (1.6.3, 1.6.4).
+"""verified-agent-loop — what reaches main is what was approved (1.6.3, 1.6.4, 1.7.0).
 
 The role sessions share one repository and one set of permissions with the controller, so their
 independence is in the conversation, not in the file system. These guards are the controller's side of
@@ -24,9 +24,10 @@ MODEL_GONE = re.compile(r"model[^.\n]{0,80}(not available|unavailable|not found|
                         r"no access|not have access)|(invalid|unknown|unavailable|unsupported)[^.\n]{0,40}model", re.I)
 MAIN_MOVED = (
     "main moved {when}: it was {was} and is now {cur}. Only the controller moves main, after a PASS; a commit "
-    "made there by a role session was never verified. If you moved it yourself, answer 'continue'. If not, "
-    "put main back to {was} (the stray commits stay reachable as {cur}; keep them on another branch if they "
-    "are wanted), leave the working tree clean and then answer 'continue'.")
+    "made there by a role session was never verified. If you moved it yourself, answer exactly 'continue': that "
+    "accepts {cur} and no other commit. If not, put main back to {was} (the stray commits stay reachable as "
+    "{cur}; keep them on another branch if they are wanted), leave the working tree clean and then answer "
+    "'continue'. Any other answer, or main moving again, asks this question again.")
 
 
 def names(repo, rng: str) -> tuple[int, list[str]]:
@@ -49,7 +50,8 @@ def control_files(cfg: dict, pj) -> list[str]:
     whose scope names them, and the change is verified like any other."""
     repo, root, out = pj.repo(), pj.doc_root(), list(cfg.get("control_files") or [])
     pl = cfg["plan"]
-    cand = [pj.rules_file(), root / cfg["invariants_file"]]
+    # Every candidate, existing or not: a file deleted by the commit under check is still a control file.
+    cand = [*cfg["rules_candidates"], root / cfg["invariants_file"]]
     cand += [root / p["plan_file"] for p in pl.get("phases", []) if p.get("plan_file")]
     if pl.get("source") == "generated" and pl.get("plan_file") and repo:
         cand.append(repo / pl["plan_file"])
@@ -109,8 +111,13 @@ def push_gate(cfg: dict, repo, rng: str) -> str | None:
     if rc or rc2 or push.splitlines() != [fetch]:   # a pushurl, several URLs or a pushInsteadOf rule
         return (f"remote '{r['name']}' would push to {push.splitlines()} but it is read from {fetch!r} "
                 f"(configured: {url!r}): one destination only, the one whose state is checked")
-    if r["mode"] == "github_private":
-        m = re.search(r"github\.com[:/]([^/]+)/([^/]+?)(?:\.git)?/?$", url)
+    if r["mode"] not in ("github_private", "github_public"):
+        return f"unknown remote.mode {r['mode']!r} (none, github_private or github_public): failing closed"
+    if fetch != url and not r.get("allow_url_rewrite"):   # insteadOf: the address used is not the one named
+        return (f"remote '{r['name']}' is configured as {url!r} but git would use {fetch!r} (a url.*.insteadOf "
+                "rule): the repository that is checked must be the one that receives the push")
+    if r["mode"] == "github_private":   # github_public: the same gate without the visibility check
+        m = re.search(r"^(?:https://|ssh://git@|git@)github\.com[:/]([^/]+)/([^/]+?)(?:\.git)?/?$", url)
         if not m:
             return f"cannot verify visibility: remote is not a GitHub repository ({url!r})"
         rc, vis = run([cfg.get("gh_executable", "gh"), "repo", "view", f"{m[1]}/{m[2]}", "--json",
@@ -135,6 +142,27 @@ def push_gate(cfg: dict, repo, rng: str) -> str | None:
     if rc != 0:
         return f"secret scanner did not complete (rc {rc}: {out[:150]}); failing closed"
     return None
+
+
+def stage_problem(pj, st: dict) -> str:
+    """What an open task's state lacks for the stage it claims. A task reaches a stage only through the
+    ones before it: a state that says PUBLISHING without an implementation, a verifier session, a
+    documentation step and a merge that contains what was verified was not written by the controller."""
+    at, impl = STAGES.index(st["status"]), st.get("impl")
+    if at >= STAGES.index("VERIFIED"):
+        if not isinstance(impl, dict):
+            return "no implementation is on record"
+        if "verified_commit" not in st or st["verified_commit"] != (impl.get("commit") or "") \
+                or "verifier" not in (st.get("models") or {}):
+            return "no accepted verification of the recorded implementation is on record"
+    if at >= STAGES.index("INTEGRATING") and not isinstance(st.get("doc"), dict):
+        return "no documentation step is on record"
+    if st["status"] == "PUBLISHING" and ((st.get("doc") or {}).get("doc_commit") or st.get("verified_commit")):
+        repo, head = pj.repo(), (st.get("doc") or {}).get("doc_commit") or st["verified_commit"]
+        if not st.get("merge_sha") or not repo or git(repo, "merge-base", "--is-ancestor", head, st["merge_sha"])[0] \
+                or git(repo, "merge-base", "--is-ancestor", st["merge_sha"], "refs/heads/main")[0]:
+            return "main does not hold a merge of the approved commit"
+    return ""
 
 
 def state_problems(pj) -> list[str]:

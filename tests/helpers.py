@@ -51,7 +51,8 @@ class Env:
             "plan": {"source": "static", "phases": [{"id": "P1", "plan_file": "docs/P1.md", "gate_task": "P1-GATE"}]},
             "doc_globs": ["*.md", "docs/**"], "code_globs": ["**/*.py"],
             "full_test_command": "python3 -m unittest -q",
-            "remote": {"mode": "github_private", "name": "origin", "scanner_cmd": [str(STUBS / "fake_gitleaks")]},
+            "remote": {"mode": "github_private", "name": "origin", "scanner_cmd": [str(STUBS / "fake_gitleaks")],
+                       "allow_url_rewrite": True},   # the tests reach a local bare repository through insteadOf
             "gh_executable": str(STUBS / "fake_gh"),
             "foreign_processes": {"watch_roots": [str(self.repo)], "exe": ["sleep"], "python_modules": ["pytest"],
                                   "python_scripts": ["qualification_runs*.py"]},

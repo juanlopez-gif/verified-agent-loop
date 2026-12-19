@@ -34,6 +34,10 @@ VAGUE = re.compile(r"^\s*(make it |be )?(better|improve[sd]?|more robust|robust|
 MUST_REPRODUCE = ("BUGFIX", "PERFORMANCE", "SCIENTIFIC")
 
 
+def _is_int(x: Any) -> bool:
+    return isinstance(x, int) and not isinstance(x, bool)
+
+
 def _is_str(x: Any) -> bool:
     return isinstance(x, str) and x.strip() != ""
 
@@ -143,8 +147,17 @@ def _validate(c: Any, known_invariants: set[str], code_globs: list[str], doc_glo
     if not isinstance(b, dict) or not all(isinstance(b.get(k), int) and b[k] >= 0 for k in BUDGET_KEYS):
         e.append(f"complexity_budget needs non-negative integers for {BUDGET_KEYS}")
     rl = c.get("resource_limits")
-    if not isinstance(rl, dict) or not isinstance(rl.get("max_cycles"), int) or not 1 <= rl["max_cycles"] <= 3:
+    if not isinstance(rl, dict) or not _is_int(rl.get("max_cycles")) or not 1 <= rl["max_cycles"] <= 3:
         e.append("resource_limits.max_cycles must be 1..3")
+    elif "wall_clock_s" in rl and not (_is_int(rl["wall_clock_s"]) and rl["wall_clock_s"] > 0):
+        e.append("resource_limits.wall_clock_s must be a positive integer number of seconds")
+    cr = c.get("covers_requirements")
+    if cr is not None and not (isinstance(cr, list) and all(_is_str(x) for x in cr)):
+        e.append("covers_requirements must be a list of requirement ids (strings)")
+    for name in ("preconditions", "mechanical_checks", "check_self_tests"):
+        for i, m in enumerate(c.get(name) if isinstance(c.get(name), list) else []):
+            if isinstance(m, dict) and "expect_exit" in m and not (_is_int(m["expect_exit"]) and 0 <= m["expect_exit"] <= 255):
+                e.append(f"{name}[{i}].expect_exit must be an integer exit status, 0..255 (not a string or a boolean)")
     rec = c.get("recovery")
     if not isinstance(rec, dict) or not all(_is_str(rec.get(k)) for k in ("on_interruption", "rollback")):
         e.append("recovery.on_interruption and recovery.rollback required")
@@ -330,6 +343,8 @@ def verifier_consistency(v: dict, c: dict, impl_commit: str, mech_drift: str) ->
         got = {i["id"]: i["result"] for i in v["invariants"]}
         if len(got) != len(v["invariants"]):
             e.append("an invariant is reported more than once (one result per invariant)")
+        if (broken := sorted(k for k, r in got.items() if r == "FAIL")):   # listed in the contract or not
+            e.append(f"PASS with invariants reported FAIL: {broken}")
         for inv in c.get("affected_invariants", []):
             if got.get(inv) != "PASS":
                 e.append(f"affected invariant {inv} not reported PASS")

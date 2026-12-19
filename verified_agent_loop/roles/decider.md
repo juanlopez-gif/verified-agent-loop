@@ -30,7 +30,8 @@ ROLE: DECIDER. You decide WHAT is done next. You never implement, approve, merge
      state) and fix every line it prints. The form it enforces is listed under CONTRACT FORM below.
    - Put the executable form of the criteria in `mechanical_checks`: the controller runs them with
      /bin/sh from the root of a clean worktree, once on the base state before the implementer starts
-     and again on the verified commit. A check that cannot run, or whose exit status is forced
+     again on the verified commit, and once more after the documentation commit (do not write a check
+     that counts the files or lines of the whole branch: the documenter adds its own). A check that cannot run, or whose exit status is forced
      (`|| true`, `; exit 0`), is rejected. A BUGFIX or FEATURE needs at least one check that fails on
      the base state and passes when the task is done.
    - Prove each check before you rely on it. Run it yourself on the base state (with `adopt_from`, on

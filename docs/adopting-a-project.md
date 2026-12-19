@@ -21,8 +21,9 @@ edited**; two projects use the same core unchanged (`tests/test_examples.py` che
 1. Copy `verified_agent_loop/templates/project.example.json` to your project's private configuration
    folder and fill it in. Use one `state_dir` per project.
 2. Write the rules and invariants files; write the first phase plan (or a brief).
-3. Decide on `remote.mode`: `none`, or `github_private` (requires `gh`, a private remote and a secret
-   scanner; publication fails closed without them).
+3. Decide on `remote.mode`: `none`, `github_private` (requires `gh`, a private remote and a secret
+   scanner; publication fails closed without them) or `github_public` (the same gate without the
+   visibility check: one destination, blob limit, secret scanner).
 4. Run `preflight`; fix every FAIL; read every PENDING (each says what it blocks).
 5. Optionally `preflight --probe-models` (one tiny real call per configured model).
 6. `run` when you are ready. Nothing starts automatically.
@@ -53,7 +54,9 @@ objects are deep-merged with the defaults in `verified_agent_loop/project.py`.
 | `health_report_path` | phase health report (in the repo) | `docs/phase_reports/{phase}_HEALTH.md` |
 | `on_phase_close` | `ask` or `continue` | `ask` |
 | `stop_after_phase` | stop after this phase closes | none |
-| `remote.mode` | `none` or `github_private` | `none` |
+| `remote.mode` | `none`, `github_private` or `github_public`; any other value fails closed at the push | `none` |
+| `remote.allow_url_rewrite` | accept a remote whose address git rewrites (`url.*.insteadOf`); otherwise the push is refused, because the repository checked would not be the one that receives it | `false` |
+| `post_merge_check.on_unknown` | `continue`, or `ask`: a check without a result (no run, timeout, the CI service failing) is asked about and can be run again | `continue` |
 | `remote.required_after_task` | after this task is DONE, integration without the remote is refused | none (= always) |
 | `remote.scanner_cmd`, `remote.scanner_found_exit`, `remote.max_blob_mb` | secret scanner (`{range}`, `{repo}` placeholders) | gitleaks, 3, 5 |
 | `gh_executable` | GitHub CLI | `gh` |

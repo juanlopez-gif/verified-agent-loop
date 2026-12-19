@@ -15,7 +15,7 @@ import json
 import re
 from pathlib import Path
 
-from project import git, now, read_json, write_json
+from project import Stop, git, now, read_json, write_json
 
 HERE = Path(__file__).resolve().parent
 CATALOGUE = HERE.parent / "docs" / "contract-defects.md"
@@ -23,7 +23,12 @@ CATALOGUE = HERE.parent / "docs" / "contract-defects.md"
 
 # --------------------------------------------------------------------------- controller state
 def load(pj) -> dict:
-    d = read_json(pj.state / "controller.json", {}) or {}
+    f = pj.state / "controller.json"
+    d = read_json(f, {}) or {}
+    if f.exists() and (not isinstance(read_json(f), dict)):   # unreadable is not "nothing to remember"
+        raise Stop(f"{f} exists but is not readable as a JSON object: it holds the question being asked, where "
+                   "the controller left main and the post-merge check that is owed. Restore it (or delete it "
+                   "knowingly) before starting again")
     return {"aborts": int(d.get("aborts") or 0), "pending_question": d.get("pending_question") or "",
             "main": d.get("main") or "",              # where the controller left main (guard_main)
             "post_merge": d.get("post_merge") or None}  # [task, merge sha] whose post-merge check is owed

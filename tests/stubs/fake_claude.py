@@ -115,6 +115,8 @@ def emit(out):
     print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "",
                       "structured_output": out, "usage": {"input_tokens": 1000, "output_tokens": 100},
                       "total_cost_usd": 0.01}))
+    if step.get("exit"):   # a CLI that answers and then fails
+        sys.exit(step["exit"])
 
 
 def commit_files(repo, branch, files, base="main"):
@@ -162,6 +164,11 @@ elif role == "implementer":
         g(repo, "add", "-A")
         g(repo, "commit", "-q", "-m", "concurrent change on main")
         g(repo, "checkout", "-q", branch)
+    if step.get("main_rename"):   # main renames a file the branch still knows by its old name
+        g(repo, "checkout", "-q", "main")
+        g(repo, "mv", *step["main_rename"])
+        g(repo, "commit", "-q", "-m", "rename on main")
+        g(repo, "checkout", "-q", branch)
     if step.get("dirty"):
         (Path(repo) / "untracked.tmp").write_text("x")
     emit({"contract_sha256": head["CONTRACT-SHA256"], "status": "DONE", "report_path": head["REPORT-PATH"],
@@ -174,7 +181,7 @@ elif role == "verifier":
     sci = step.get("scientific_result") or ("POSITIVE" if c["task_type"] in ("SCIENTIFIC", "PERFORMANCE")
                                             else "NOT_APPLICABLE")
     vc = head["VERIFY-COMMIT"] if not head["VERIFY-COMMIT"].startswith("(") else ""
-    emit({"contract_sha256": head["CONTRACT-SHA256"], "verified_commit": vc,
+    emit({"contract_sha256": head["CONTRACT-SHA256"], "verified_commit": vc[:7] if step.get("short") else vc,
           "verdict": verdict, "cause": step.get("cause", "NONE" if verdict == "PASS" else "CRITERIA"),
           "engineering_verdict": "PASS" if verdict == "PASS" else "FAIL", "scientific_result": sci,
           "scope_drift": "NONE", "definition_of_done_met": verdict == "PASS",

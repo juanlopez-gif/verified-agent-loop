@@ -39,10 +39,13 @@ def sha256_bytes(b: bytes) -> str:
     return hashlib.sha256(b).hexdigest()
 
 
+TIMEOUT_RC = -124   # `run` gave up waiting: no process exits with it, so no `expect_exit` can ask for it
+
+
 def read_json(p: Path, default=None):
     try:
         return json.loads(p.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError):
         return default
 
 
@@ -54,15 +57,17 @@ def write_json(p: Path, data) -> None:
 
 
 def run(cmd, cwd=None, timeout=600, env=None, inp=None) -> tuple[int, str]:
-    """Run a command. Missing executable or timeout -> rc 127/124 (callers fail closed)."""
+    """Run a command. Missing executable -> rc 127; timeout -> TIMEOUT_RC, which is not an exit status a
+    command can produce (a check that expects 124 does not pass because the controller stopped waiting).
+    Output that is not UTF-8 is kept with replacement characters: it never stops the controller."""
     try:
         p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout, env=env, input=inp,
-                           shell=isinstance(cmd, str))
+                           shell=isinstance(cmd, str), encoding="utf-8", errors="replace")
         return p.returncode, (p.stdout + p.stderr).strip()
     except FileNotFoundError as exc:
         return 127, f"not found: {exc}"
     except subprocess.TimeoutExpired:
-        return 124, f"timeout after {timeout}s"
+        return TIMEOUT_RC, f"timeout after {timeout}s"
 
 
 def git(repo, *args, timeout=600) -> tuple[int, str]:
@@ -83,7 +88,7 @@ DEFAULTS = {
     "on_phase_close": "ask", "stop_after_phase": None,
     "remote": {"mode": "none", "name": "origin", "required_after_task": None, "max_blob_mb": 5,
                "scanner_cmd": ["gitleaks", "git", "--no-banner", "--exit-code", "3", "--log-opts={range}", "{repo}"],
-               "scanner_found_exit": 3},
+               "scanner_found_exit": 3, "allow_url_rewrite": False},
     "foreign_processes": {"watch_roots": [], "exe": ["pytest", "codex"], "python_modules": ["pytest"],
                           "python_scripts": []},
     "backup": {"enabled": False},
@@ -187,8 +192,12 @@ class Project:
         pl = self.cfg["plan"]
         if pl.get("source") != "generated":
             return None
-        repo = self.repo()
-        return read_json(repo / pl["plan_file"]) if repo and (repo / pl["plan_file"]).is_file() else None
+        repo = self.repo()   # the plan main holds: a branch a role left checked out is not the approved plan
+        rc, txt = git(repo, "show", f"refs/heads/main:{pl['plan_file']}") if repo else (1, "")
+        try:
+            return json.loads(txt) if rc == 0 else None
+        except ValueError:
+            return None
 
     def phases(self) -> list[dict]:
         pl = self.cfg["plan"]
@@ -202,7 +211,8 @@ class Project:
     def active_phase(self) -> tuple[dict | None, bool]:
         ph, done = self.phases(), self.done()
         for i, p in enumerate(ph):
-            if p["gate_task"] not in done:
+            # DONE as the gate of this phase: a task that took a gate's id in another phase closes nothing
+            if p["gate_task"] not in done or self.task_state(p["gate_task"]).get("phase") not in (None, p["id"]):
                 return p, i == len(ph) - 1 and p["id"] != "PLAN"
         return None, False
 
