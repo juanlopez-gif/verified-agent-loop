@@ -56,6 +56,9 @@ Legend: **[Checked]** implemented by the controller and covered by a test in `te
 - `mechanical_checks` of any task, after the Verifier's PASS, on the verified commit **[Checked]**
   (required for OPERATIONS).
 - `full_test_command` for HIGH/CRITICAL tasks on the verified commit (temporary worktree) **[Checked]**.
+- The project's `ci_commands` (what the hosted CI runs besides the tests) for any task with a commit, on
+  the verified commit and again on the merged tree; a failure is a REGRESSION and `main` does not move
+  **[Checked]**.
 - `integration_check_command` (or the full test) on the **merged** tree when `main` has commits the
   verified head lacks, or for HIGH/CRITICAL non-documentation changes; without a command in the first
   case the integration fails closed **[Checked]**.

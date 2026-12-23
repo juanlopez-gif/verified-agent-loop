@@ -185,6 +185,39 @@ class Operations(unittest.TestCase):
         self.assertIn("mechanical check failed", out)
 
 
+class CiCommands(unittest.TestCase):
+    """1.7.1: what the hosted CI runs besides the tests is run by the controller before main moves."""
+
+    def test_failing_ci_command_fails_verification_and_main_does_not_move(self):
+        e = Env(ci_commands=[{"cmd": "! grep -rq 'import math' --include=*.py .", "why": "lint: unused import"}])
+        bad = {**TASK_FILES, "orders.py": "import math\n" + TASK_FILES["orders.py"]}
+        e.scenario(implementer=[{"files": bad}] * 3)
+        before = e.git("rev-parse", "main")
+        rc, out = e.run("run", "--max-tasks", "1")
+        self.assertIn("ci check failed", out)
+        self.assertNotEqual(e.state("P1-T01")["status"], "DONE", out)
+        self.assertEqual(e.git("rev-parse", "main"), before)
+        log = (e.tmp / "state/tasks/P1-T01/check_ci.log").read_text()
+        self.assertIn("import math", log)
+
+    def test_ci_command_runs_on_the_merged_tree_and_is_in_the_header(self):
+        e = Env(ci_commands=[{"cmd": "echo ci-ran-here && test -f orders.py", "why": "lint"}])
+        e.scenario()
+        rc, out = e.run("run", "--max-tasks", "1")
+        self.assertEqual(e.state("P1-T01")["status"], "DONE", out)
+        self.assertIn("ci-ran-here", (e.tmp / "state/tasks/P1-T01/check_ci.log").read_text())
+        self.assertIn("ci-ran-here", (e.tmp / "state/tasks/P1-T01/integration_check.log").read_text())
+        self.assertIn("CI-COMMANDS: echo ci-ran-here", (e.tmp / "fake" / "prompts_implementer.log").read_text())
+
+    def test_malformed_ci_commands_are_refused_at_start(self):
+        for bad in ([{"cmd": "true"}], "ruff check", [{"cmd": "true", "why": "x", "expect_exit": "0"}]):
+            e = Env(ci_commands=bad)
+            e.scenario()
+            rc, out = e.run("status")
+            self.assertNotEqual(rc, 0, bad)
+            self.assertIn("ci_commands", out)
+
+
 class Integration(unittest.TestCase):
     def test_doc_change_to_code_forces_reverification(self):
         e = Env()

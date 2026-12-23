@@ -41,7 +41,8 @@ Rules for this file:
 | D23 | A precondition is written for another working directory: relative paths and `git` without a repository argument. The controller runs preconditions from its home directory, so the command fails although every fact it checks is true | C19 | Tell the Decider where preconditions run; run them when the contract is issued | Done in 1.6.1: stated in the contract form; a precondition that fails at issue is NOT_READY |
 | D24 | A precondition is true only before the first cycle (for example: the file this task creates does not exist). Preconditions run before every implementer launch, so cycle 2 can never start. The run at issue cannot see it | C20 | Abort the task as a contract defect when a contract precondition that held before cycle 1 fails before a later cycle; Decider text | Done in 1.6.1 |
 | D25 | A task depends on an external process that outlives an implementer session (a measurement run of several hours). The session ends BLOCKED, the task is aborted after its cycles, and each correct WAIT of the Decider is counted as a failed attempt to produce a contract | C17 (related) | A precondition that waits (`wait_s`): one task launches the process detached and records its PID, the next waits for it through the controller, with no session open; WAIT decisions are not attempts | Done in 1.6.1 |
-| D26 | A task changes what a validator accepts, and its contract and inventory are built from the test suite. The hosted CI also runs commands that are not tests (it installs the package and runs demo data by path); they still use data the new rule rejects. The suite, the mechanical checks and the Verifier pass, and main is red after the merge | C22 | Decider text and checklist: when a task changes what a validator accepts, search the CI workflow and the scripts for every consumer of the affected data, not only the tests; a project can declare its CI-only commands as a mechanical check | Checklist only; the post-merge check is the control that sees it |
+| D26 | A task changes what a validator accepts, and its contract and inventory are built from the test suite. The hosted CI also runs commands that are not tests (it installs the package and runs demo data by path); they still use data the new rule rejects. The suite, the mechanical checks and the Verifier pass, and main is red after the merge | C22 | Decider text and checklist: when a task changes what a validator accepts, search the CI workflow and the scripts for every consumer of the affected data, not only the tests; a project can declare its CI-only commands as a mechanical check | Done in 1.7.1: `ci_commands` in the project configuration, run by the controller before `main` moves |
+| D27 | The Decider's readiness evidence states a property of existing code or data (here: the unit of a recorded timestamp) without checking it, and the contract makes that code read-only. The criterion built on the false property cannot be met by any implementation | C25 | Decider text: every factual claim in the readiness evidence about existing code names the file and line it was read from, and is checked against a real run when it concerns units, determinism or provenance of a value; a field whose unit matters to an oracle is quoted from its producer | Open |
 
 ## Cases
 
@@ -408,3 +409,26 @@ Rules for this file:
   the scope, the Decider should search the tests for the literal its oracle requires, also in negative
   assertions, and put those files in `allowed_files` with the expected new behaviour. Three cases now
   argue for making that search a mechanical readiness check instead of an instruction.
+
+### C25 — freezing a measurement protocol: the contract assumed a recorded time was in reproducible units (2026-12-23)
+- Task: freeze the protocol of a baseline measurement campaign, with a resumable runner and a measured pilot
+  (SCIENTIFIC / HIGH). Result: the Verifier failed cycle 1 on one requirement; in cycle 2 the Implementer
+  reported CONTRACT_DEFECT within a minute. Everything else in the work passed, including the oracle and the
+  independent recomputations.
+- Defect (new pattern D27): the contract asked for an improvement curve and a time-to-first-valid-plan in
+  the solver's nominal, deterministic time units, read from an existing history of incumbent plans. The
+  Decider's readiness evidence stated that this history was already recorded in nominal units. It was not:
+  each event stores wall-clock time, which the code itself labels as telemetry only; only the total of the
+  run is nominal. The source code was read-only for the task, so no implementation could produce a nominal
+  curve. The Verifier showed it with two identical deterministic runs whose curves differed, and whose last
+  point exceeded the nominal time of the whole run.
+- Correction: the loop's automatic redesign, five minutes after the report, with no operator action. The
+  Decider confirmed the defect and reissued the task adopting the committed work: the curve and the time to
+  the first plan are recorded and labelled as wall-clock telemetry, and the deterministic consumption of the
+  run is recorded separately as the reproducible quantity.
+- Cost: one implementer session and one verifier session, whose work is adoptable; a second implementer
+  session that only reported; no operator action.
+- Lesson for the framework: the readiness evidence is where a contract's facts come from, and here one was
+  asserted, not read. When an oracle depends on the unit, determinism or origin of a value, the Decider
+  should quote the line that produces it and, for determinism, compare two runs before fixing the contract.
+  The Verifier's independent rerun is what caught it; an oracle that checks only field names cannot.

@@ -82,16 +82,19 @@ def approved(repo, st: dict, head: str, is_doc) -> str | None:
 def merged_checks(cfg: dict, c: dict, wt: Path, moved: bool, code: bool, log: Path) -> str | None:
     """Checks on the tree that will become main. If main has commits the verified head lacks, the PASS was
     given to another tree: the integration command runs and so do the contract's own mechanical checks.
-    A HIGH/CRITICAL change of code always gets the full suite, whatever the integration command is."""
+    A HIGH/CRITICAL change of code always gets the full suite, whatever the integration command is. The
+    project's `ci_commands` run on any merge that changes code or lands on a moved main."""
     high = c["risk_level"] in ("HIGH", "CRITICAL") and code
-    if not (moved or high):
+    ci = [(m["cmd"], m.get("expect_exit", 0)) for m in (cfg.get("ci_commands") or [])] if (moved or code) else []
+    if not (moved or high or ci):
         return None
     ic, full = cfg.get("integration_check_command"), cfg.get("full_test_command")
     if moved and not (ic or full):
         return "main has commits the verified head lacks and no integration_check_command is configured (fail closed)"
     lim, text = c["resource_limits"].get("wall_clock_s", 3600), ""
-    todo = [(x, 0) for x in dict.fromkeys([ic or full, full if high else None]) if x]
+    todo = [(x, 0) for x in dict.fromkeys([ic or full, full if high else None]) if x] if (moved or high) else []
     todo += [(m["cmd"], m.get("expect_exit", 0)) for m in (c.get("mechanical_checks") or []) if moved]
+    todo += ci   # the project's CI-only commands see the tree that becomes main
     for cmd, want in todo:
         rc, out = run(cmd, cwd=wt, timeout=lim)
         text += f"$ {cmd} -> {rc}\n{out}\n"

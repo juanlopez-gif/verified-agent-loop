@@ -51,6 +51,7 @@ objects are deep-merged with the defaults in `verified_agent_loop/project.py`.
 | `dependency_files`, `cli_flag_regex`, `config_field_regex` | complexity-budget measurements | none |
 | `full_test_command` | run by the controller for HIGH/CRITICAL tasks (required for them) | none |
 | `integration_check_command` | run on the merged tree when main has commits the verified head lacks | falls back to the full test |
+| `ci_commands` | `[{cmd, why, expect_exit}]`: what the hosted CI runs besides the tests (a linter, a packaging step, demo data run by path). The controller runs each one after a PASS on the verified commit and again on the merged tree, so a red CI is caught before `main` moves; the Implementer sees them as `CI-COMMANDS` | `[]` |
 | `health_report_path` | phase health report (in the repo) | `docs/phase_reports/{phase}_HEALTH.md` |
 | `on_phase_close` | `ask` or `continue` | `ask` |
 | `stop_after_phase` | stop after this phase closes | none |

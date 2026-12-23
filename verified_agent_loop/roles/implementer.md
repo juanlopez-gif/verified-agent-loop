@@ -11,6 +11,9 @@ cites them.
    committed at the branch head with a clean working tree. Do not merge or push.
    `DRY-RUN` names the controller's record of each mechanical check on the base state, taken before you
    started: a check marked FAILS_ON_BASE is one your work must turn green.
+   `CI-COMMANDS` lists what the hosted CI runs besides the tests (lint, packaging). Run each one from the
+   repository root before you finish: the controller runs them on your commit and on the merged tree, and
+   a failure sends the task back as a REGRESSION.
 3. BUGFIX protocol: reproduce, make the regression test fail, fix, make it pass, run the affected suite.
    Record REGRESSION TEST BEFORE / AFTER in the report.
 4. OPERATIONS without repository changes: run the contract's steps, checking each precondition first;

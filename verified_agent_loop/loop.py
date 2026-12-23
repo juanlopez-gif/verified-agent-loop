@@ -495,11 +495,13 @@ class Controller(Mailbox, Integration):
 
     def run_checks(self, st: dict, c: dict, commit: str, what: str) -> str | None:
         """Controller-run checks in a temporary worktree of `commit` (fail closed). `what` in
-        {'full', 'mechanical'}. Returns an error or None."""
+        {'full', 'mechanical', 'ci'}. Returns an error or None."""
         repo = self.pj.repo()
         cmds = []
         if what == "full":
             cmds = [{"cmd": self.cfg["full_test_command"], "expect_exit": 0}]
+        elif what == "ci":
+            cmds = self.cfg["ci_commands"]
         else:
             cmds = c.get("mechanical_checks") or []
         if not cmds:
@@ -528,7 +530,8 @@ class Controller(Mailbox, Integration):
         return {"TASK": st["task_id"], "TASK-TYPE": c["task_type"], "RISK": c["risk_level"],
                 "CONTRACT": st["contract_file"], "CONTRACT-SHA256": st["contract_sha256"],
                 "REPO": self.pj.repo() or "(none)", "OPS-JOURNAL": self.pj.tasks / st["task_id"] / "ops.jsonl",
-                "DRY-RUN": self.pj.tasks / st["task_id"] / "dry_run.json", "ADOPT-COMMIT": st.get("adopt_commit") or "(none)"}
+                "DRY-RUN": self.pj.tasks / st["task_id"] / "dry_run.json", "ADOPT-COMMIT": st.get("adopt_commit") or "(none)",
+                "CI-COMMANDS": " ; ".join(m["cmd"] for m in self.cfg["ci_commands"]) or "(none)"}
 
     def run_task(self, st: dict, phase: dict) -> str:
         """Task lifecycle: READY -> IMPLEMENTING -> VERIFYING -> VERIFIED -> DOCUMENTING -> INTEGRATING ->
@@ -679,6 +682,8 @@ class Controller(Mailbox, Integration):
                 if c["risk_level"] in ("HIGH", "CRITICAL") and commit:   # full suite only for repository changes
                     err = self.run_checks(st, c, commit, "full")
                 err = err or self.run_checks(st, c, commit or "main", "mechanical")
+                if commit:   # what the hosted CI runs besides the tests (lint, packaging): before main, not after
+                    err = err or self.run_checks(st, c, commit, "ci")
                 pl = self.cfg["plan"]   # the plan is validated whenever a task writes it, not only the first time
                 if pl.get("source") == "generated" and commit and (c["task_id"] == pl.get("plan_task") or pl.get(
                         "plan_file") in ((st.get("changes") or {}).get("files") or [])):

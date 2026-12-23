@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.7.1 — what the hosted CI runs is run before main moves
+
+A consumer project's `main` went red after a merge that every local check had passed: the hosted CI runs
+a linter before the tests, and an unused import in a new script reached `main`. The loop repaired it on
+its own (a CI task, about half an hour of red), but the controller could have seen it first.
+
+- **`ci_commands`** (project configuration, default `[]`): `[{cmd, why, expect_exit}]`, the commands the
+  hosted CI runs besides the test suite. After the Verifier's PASS the controller runs them on the
+  verified commit, and again on the merged tree for any merge that changes code or lands on a moved
+  `main`. A failure is a REGRESSION: the task goes back to the Implementer and `main` does not move.
+  A malformed entry stops the controller at start.
+- The Implementer's header names them (`CI-COMMANDS`) and its role text asks it to run them before it
+  finishes.
+- Closes the change proposed for pattern D26 in `docs/contract-defects.md`.
+
 ## 1.7.0 — the state of a task never runs ahead of the evidence for it
 
 A second independent review, of 1.6.4 (`docs/review-1.6.4.md`), reproduced 27 more cases. This release

@@ -84,7 +84,7 @@ DEFAULTS = {
     "state_doc": "STATE.md", "findings_file": "docs/BACKLOG.md", "invariants_file": "INVARIANTS.md",
     "doc_globs": ["*.md", "docs/**"], "code_globs": ["**/*.py"], "dependency_files": [],
     "cli_flag_regex": None, "config_field_regex": None, "full_test_command": None,
-    "integration_check_command": None, "health_report_path": "docs/phase_reports/{phase}_HEALTH.md",
+    "integration_check_command": None, "ci_commands": [], "health_report_path": "docs/phase_reports/{phase}_HEALTH.md",
     "on_phase_close": "ask", "stop_after_phase": None,
     "remote": {"mode": "none", "name": "origin", "required_after_task": None, "max_blob_mb": 5,
                "scanner_cmd": ["gitleaks", "git", "--no-banner", "--exit-code", "3", "--log-opts={range}", "{repo}"],
@@ -145,6 +145,13 @@ def load_config(path: str) -> dict:
         if not all(isinstance(pc.get(k), str) and pc[k] for k in ("task_regex", "cmd", "why")):
             raise SystemExit("config: required_preconditions entries need task_regex, cmd and why")
         pc["cmd"] = pc["cmd"].replace("{profile}", str(prof))
+    if not isinstance(cfg["ci_commands"], list):
+        raise SystemExit("config: ci_commands must be a list of {cmd, why, expect_exit}")
+    for m in cfg["ci_commands"]:
+        if not (isinstance(m, dict) and all(isinstance(m.get(k), str) and m[k] for k in ("cmd", "why"))
+                and isinstance(m.get("expect_exit", 0), int)):
+            raise SystemExit("config: ci_commands entries need cmd and why (and an integer expect_exit)")
+        m["cmd"] = m["cmd"].replace("{profile}", str(prof)).replace("{core}", str(HERE))
     if isinstance(cfg.get("notify_cmd"), str):
         cfg["notify_cmd"] = cfg["notify_cmd"].replace("{profile}", str(prof)).replace("{core}", str(HERE))
     if cfg["post_merge_check"].get("cmd"):
